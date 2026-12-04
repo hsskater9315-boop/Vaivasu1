@@ -8,6 +8,7 @@ import {
   Grid3X3,
   MessageSquare,
   Pencil,
+  Settings,
   Share2,
   ShieldCheck,
   ShieldOff,
@@ -29,8 +30,14 @@ import {
   updateMyAvatar,
   updateMyProfile,
 } from '../services/firestoreChat';
-import type { FriendRequestItem, PublicUser, Room, UserProfileData } from '../types/chat';
-import { Avatar, VerifiedBadge } from './Avatar';
+import type {
+  FriendRequestItem,
+  PublicUser,
+  Room,
+  UserModerationRecord,
+  UserProfileData,
+} from '../types/chat';
+import { Avatar, isUserVerified, VerifiedBadge } from './Avatar';
 
 interface ProfileModalProps {
   targetUserId: string | null;
@@ -41,6 +48,7 @@ interface ProfileModalProps {
   blockedUsers: PublicUser[];
   onlineUserIds: Set<string>;
   myFriendRoomByUserId: Record<string, string>;
+  moderationMap?: Record<string, UserModerationRecord>;
   onClose: () => void;
   onSelectProfile: (userId: string) => void;
   onOpenChat: (roomId: string) => void;
@@ -49,6 +57,7 @@ interface ProfileModalProps {
   onUnblocked: (targetUserId: string) => void;
   onAcceptRequest: (requestId: string) => Promise<void>;
   onFriendAdded: (user: PublicUser, status: 'pending' | 'accepted', requestId?: string, room?: Room) => void;
+  onOpenSettings?: () => void;
 }
 
 type ProfileTab = 'photos' | 'followers' | 'following' | 'friends' | 'blocked';
@@ -62,6 +71,7 @@ export function ProfileModal({
   blockedUsers,
   onlineUserIds,
   myFriendRoomByUserId,
+  moderationMap,
   onClose,
   onSelectProfile,
   onOpenChat,
@@ -70,6 +80,7 @@ export function ProfileModal({
   onUnblocked,
   onAcceptRequest,
   onFriendAdded,
+  onOpenSettings,
 }: ProfileModalProps) {
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -405,19 +416,19 @@ export function ProfileModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-            className="flex h-[88vh] max-h-[660px] w-full max-w-md flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+            className="flex h-[88vh] max-h-[660px] w-full max-w-md flex-col rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Bar */}
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 px-5 py-3.5 bg-white dark:bg-slate-900">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   id="profile-dialog-username"
-                  className="font-mono text-sm font-bold text-slate-900 truncate"
+                  className="font-mono text-sm font-bold text-slate-900 dark:text-white truncate"
                 >
                   @{displayedUser?.username || 'user'}
                 </span>
-                {displayedUser && isDeveloperUser(displayedUser.username) && (
+                {displayedUser && isUserVerified(displayedUser, moderationMap) && (
                   <VerifiedBadge />
                 )}
               </div>
@@ -425,7 +436,7 @@ export function ProfileModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close profile"
-                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -435,8 +446,8 @@ export function ProfileModal({
             <div className="flex-1 overflow-y-auto">
               {loading && !profile ? (
                 <div className="flex h-64 flex-col items-center justify-center gap-3">
-                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-900 border-t-transparent" />
-                  <p className="text-xs text-slate-500 font-medium">Loading profile...</p>
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-900 dark:border-slate-200 border-t-transparent" />
+                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Loading profile...</p>
                 </div>
               ) : profile && displayedUser ? (
                 <>
@@ -471,7 +482,7 @@ export function ProfileModal({
                               onClick={() => fileInputRef.current?.click()}
                               aria-label="Change profile photo"
                               title="Change profile photo"
-                              className="absolute -right-1 -bottom-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-60 shadow-xs"
+                              className="absolute -right-1 -bottom-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white dark:border-slate-900 bg-slate-900 dark:bg-slate-800 text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-60 shadow-xs"
                             >
                               <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -484,12 +495,12 @@ export function ProfileModal({
                         <button
                           type="button"
                           onClick={() => setActiveTab('photos')}
-                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 transition-colors"
+                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                         >
-                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
                             {profile.sharedImagesCount}
                           </span>
-                          <span className="block text-[11px] font-medium text-slate-500 group-hover:text-slate-900">
+                          <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white">
                             Posts
                           </span>
                         </button>
@@ -497,12 +508,12 @@ export function ProfileModal({
                         <button
                           type="button"
                           onClick={() => setActiveTab('followers')}
-                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 transition-colors"
+                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                         >
-                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
                             {profile.followersCount}
                           </span>
-                          <span className="block text-[11px] font-medium text-slate-500 group-hover:text-slate-900">
+                          <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white">
                             Followers
                           </span>
                         </button>
@@ -510,12 +521,12 @@ export function ProfileModal({
                         <button
                           type="button"
                           onClick={() => setActiveTab('following')}
-                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 transition-colors"
+                          className="group rounded-xl px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                         >
-                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+                          <span className="block font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
                             {profile.followingCount}
                           </span>
-                          <span className="block text-[11px] font-medium text-slate-500 group-hover:text-slate-900">
+                          <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white">
                             Following
                           </span>
                         </button>
@@ -528,7 +539,7 @@ export function ProfileModal({
                         <div>
                           <label
                             htmlFor="edit-profile-name"
-                            className="block text-xs font-semibold text-slate-600"
+                            className="block text-xs font-semibold text-slate-600 dark:text-slate-400"
                           >
                             Name
                           </label>
@@ -539,7 +550,7 @@ export function ProfileModal({
                             required
                             value={editName}
                             onChange={(e) => setEditName(e.target.value)}
-                            className="mt-1 block w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+                            className="mt-1 block w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
                           />
                         </div>
 
@@ -547,11 +558,11 @@ export function ProfileModal({
                           <div className="flex items-center justify-between">
                             <label
                               htmlFor="edit-profile-bio"
-                              className="block text-xs font-semibold text-slate-600"
+                              className="block text-xs font-semibold text-slate-600 dark:text-slate-400"
                             >
                               Bio
                             </label>
-                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                               {editBio.trim().length}/160
                             </span>
                           </div>
@@ -562,7 +573,7 @@ export function ProfileModal({
                             value={editBio}
                             onChange={(e) => setEditBio(e.target.value)}
                             placeholder="Write a short bio about yourself..."
-                            className="mt-1 block w-full resize-none rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+                            className="mt-1 block w-full resize-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
                           />
                         </div>
 
@@ -572,7 +583,7 @@ export function ProfileModal({
                               type="button"
                               disabled={uploadingPhoto}
                               onClick={() => void uploadAvatarDataUrl(null)}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-60"
                             >
                               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Remove Photo</span>
@@ -591,7 +602,7 @@ export function ProfileModal({
                                 setEditBio(displayedUser.bio ?? '');
                                 setError(null);
                               }}
-                              className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              className="min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
                             >
                               Cancel
                             </button>
@@ -608,25 +619,25 @@ export function ProfileModal({
                     ) : (
                       <div className="mt-3.5">
                         <div className="flex items-center gap-1.5">
-                          <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                             {displayedUser.displayName}
                           </h2>
-                          {isDeveloperUser(displayedUser.username) && <VerifiedBadge />}
+                          {isUserVerified(displayedUser, moderationMap) && <VerifiedBadge />}
                         </div>
 
                         {isDeveloperUser(displayedUser.username) && (
-                          <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700">
+                          <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
                             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <span>Official Creator &amp; Lead Developer · Admin</span>
                           </p>
                         )}
 
                         {displayedUser.bio ? (
-                          <p className="mt-1.5 whitespace-pre-wrap break-words text-xs sm:text-sm leading-relaxed text-slate-700">
+                          <p className="mt-1.5 whitespace-pre-wrap break-words text-xs sm:text-sm leading-relaxed text-slate-700 dark:text-slate-300">
                             {displayedUser.bio}
                           </p>
                         ) : profile.isSelf ? (
-                          <p className="mt-1.5 text-xs text-slate-400">
+                          <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
                             No bio yet. Tap Edit Profile to add one.
                           </p>
                         ) : null}
@@ -642,7 +653,7 @@ export function ProfileModal({
                                   setEditBio(displayedUser.bio ?? '');
                                   setEditing(true);
                                 }}
-                                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors"
+                                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                               >
                                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>Edit Profile</span>
@@ -651,12 +662,12 @@ export function ProfileModal({
                               <button
                                 type="button"
                                 onClick={() => void handleCopyUsername(displayedUser.username)}
-                                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors"
+                                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                               >
                                 {copied ? (
                                   <>
-                                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                    <span className="text-emerald-600">Copied!</span>
+                                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-emerald-600 dark:text-emerald-400">Copied!</span>
                                   </>
                                 ) : (
                                   <>
@@ -665,6 +676,22 @@ export function ProfileModal({
                                   </>
                                 )}
                               </button>
+
+                              {onOpenSettings && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onOpenSettings();
+                                  }}
+                                  aria-label="Open settings"
+                                  title="Settings & Feedback"
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-3.5 py-1.5 text-xs font-semibold text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-300 transition-colors"
+                                >
+                                  <Settings className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
+                                  <span>Settings</span>
+                                </button>
+                              )}
                             </>
                           ) : (
                             <>
@@ -675,8 +702,8 @@ export function ProfileModal({
                                 onClick={() => void handleToggleFollow()}
                                 className={`inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold transition-all ${
                                   profile.isFollowing
-                                    ? 'border border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
-                                    : 'bg-slate-900 text-white hover:bg-slate-800 shadow-xs'
+                                    ? 'border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                    : 'bg-slate-900 dark:bg-[#FFEC1F] text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-300 shadow-xs'
                                 }`}
                               >
                                 {profile.isFollowing ? (
@@ -686,7 +713,7 @@ export function ProfileModal({
                                   </>
                                 ) : (
                                   <>
-                                    <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F]" aria-hidden="true" />
+                                    <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                                     <span>Follow</span>
                                   </>
                                 )}
@@ -700,9 +727,9 @@ export function ProfileModal({
                                     onOpenChat(profile.roomId!);
                                     onClose();
                                   }}
-                                  className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
+                                  className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                                 >
-                                  <MessageSquare className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                                  <MessageSquare className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                                   <span>Message</span>
                                 </button>
                               ) : profile.relationship === 'pending_received' ? (
@@ -716,7 +743,7 @@ export function ProfileModal({
                                   <span>{busyFriendBtn ? 'Accepting...' : 'Accept Request'}</span>
                                 </button>
                               ) : profile.relationship === 'pending_sent' ? (
-                                <span className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-500">
+                                <span className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
                                   <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>Request Sent</span>
                                 </span>
@@ -725,9 +752,9 @@ export function ProfileModal({
                                   type="button"
                                   disabled={busyFriendBtn}
                                   onClick={() => void handleSendAddRequest()}
-                                  className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                                  className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60"
                                 >
-                                  <UserPlus className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                                  <UserPlus className="h-3.5 w-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
                                   <span>{busyFriendBtn ? 'Sending...' : 'Add Friend'}</span>
                                 </button>
                               )}
@@ -738,21 +765,21 @@ export function ProfileModal({
                     )}
 
                     {error && (
-                      <p role="alert" className="mt-2.5 text-xs font-medium text-red-600">
+                      <p role="alert" className="mt-2.5 text-xs font-medium text-red-600 dark:text-red-400">
                         {error}
                       </p>
                     )}
                   </div>
 
                   {/* Tabs Bar */}
-                  <div className="flex border-y border-slate-200 bg-slate-50/70 overflow-x-auto no-scrollbar">
+                  <div className="flex border-y border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 overflow-x-auto no-scrollbar">
                     <button
                       type="button"
                       onClick={() => setActiveTab('photos')}
                       className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'photos'
-                          ? 'border-slate-900 text-slate-900 bg-white'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -764,8 +791,8 @@ export function ProfileModal({
                       onClick={() => setActiveTab('followers')}
                       className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'followers'
-                          ? 'border-slate-900 text-slate-900 bg-white'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <span>Followers ({profile.followersCount})</span>
@@ -776,8 +803,8 @@ export function ProfileModal({
                       onClick={() => setActiveTab('following')}
                       className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'following'
-                          ? 'border-slate-900 text-slate-900 bg-white'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <span>Following ({profile.followingCount})</span>
@@ -788,8 +815,8 @@ export function ProfileModal({
                       onClick={() => setActiveTab('friends')}
                       className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'friends'
-                          ? 'border-slate-900 text-slate-900 bg-white'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <Users className="h-3.5 w-3.5" aria-hidden="true" />
@@ -802,8 +829,8 @@ export function ProfileModal({
                         onClick={() => setActiveTab('blocked')}
                         className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                           activeTab === 'blocked'
-                            ? 'border-slate-900 text-slate-900 bg-white'
-                            : 'border-transparent text-slate-500 hover:text-slate-800'
+                            ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                            : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
                         <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -827,8 +854,8 @@ export function ProfileModal({
                           <>
                             {profile.sharedImages.length === 0 ? (
                               <div className="py-8 text-center">
-                                <p className="text-sm font-medium text-slate-700">No shared photos yet</p>
-                                <p className="mt-1 text-xs text-slate-500">
+                                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No shared photos yet</p>
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                   Photos sent in chat will appear here in a clean gallery.
                                 </p>
                               </div>
@@ -839,7 +866,7 @@ export function ProfileModal({
                                     key={img.id}
                                     type="button"
                                     onClick={() => onOpenImage(img.imageUrl)}
-                                    className="aspect-square overflow-hidden rounded-lg border border-slate-200 bg-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:outline-none"
+                                    className="aspect-square overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:outline-none"
                                   >
                                     <img
                                       src={img.imageUrl}
@@ -863,15 +890,15 @@ export function ProfileModal({
                               </div>
                             ) : followersList.length === 0 ? (
                               <div className="py-8 text-center">
-                                <p className="text-sm font-semibold text-slate-800">No followers yet</p>
-                                <p className="mt-1 text-xs text-slate-500">
+                                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">No followers yet</p>
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                   Users who follow @{displayedUser.username} will appear here.
                                 </p>
                               </div>
                             ) : (
-                              <ul className="divide-y divide-slate-100">
+                              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                                 {followersList.map((fUser) => {
-                                  const isDev = isDeveloperUser(fUser.username);
+                                  const isVerified = isUserVerified(fUser, moderationMap);
                                   return (
                                     <li
                                       key={fUser.id}
@@ -890,12 +917,12 @@ export function ProfileModal({
                                         />
                                         <div className="min-w-0">
                                           <div className="flex items-center gap-1">
-                                            <p className="truncate text-xs font-semibold text-slate-900">
+                                            <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                                               {fUser.displayName}
                                             </p>
-                                            {isDev && <VerifiedBadge size="sm" />}
+                                            {isVerified && <VerifiedBadge size="sm" />}
                                           </div>
-                                          <p className="truncate font-mono text-[11px] text-slate-500">
+                                          <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                             @{fUser.username}
                                           </p>
                                         </div>
@@ -904,7 +931,7 @@ export function ProfileModal({
                                       <button
                                         type="button"
                                         onClick={() => onSelectProfile(fUser.id)}
-                                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                        className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
                                       >
                                         View
                                       </button>
@@ -925,15 +952,15 @@ export function ProfileModal({
                               </div>
                             ) : followingList.length === 0 ? (
                               <div className="py-8 text-center">
-                                <p className="text-sm font-semibold text-slate-800">Not following anyone yet</p>
-                                <p className="mt-1 text-xs text-slate-500">
+                                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Not following anyone yet</p>
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                   Accounts followed by @{displayedUser.username} will appear here.
                                 </p>
                               </div>
                             ) : (
-                              <ul className="divide-y divide-slate-100">
+                              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                                 {followingList.map((fUser) => {
-                                  const isDev = isDeveloperUser(fUser.username);
+                                  const isVerified = isUserVerified(fUser, moderationMap);
                                   return (
                                     <li
                                       key={fUser.id}
@@ -952,12 +979,12 @@ export function ProfileModal({
                                         />
                                         <div className="min-w-0">
                                           <div className="flex items-center gap-1">
-                                            <p className="truncate text-xs font-semibold text-slate-900">
+                                            <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                                               {fUser.displayName}
                                             </p>
-                                            {isDev && <VerifiedBadge size="sm" />}
+                                            {isVerified && <VerifiedBadge size="sm" />}
                                           </div>
-                                          <p className="truncate font-mono text-[11px] text-slate-500">
+                                          <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                             @{fUser.username}
                                           </p>
                                         </div>
@@ -966,7 +993,7 @@ export function ProfileModal({
                                       <button
                                         type="button"
                                         onClick={() => onSelectProfile(fUser.id)}
-                                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                        className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
                                       >
                                         View
                                       </button>
@@ -983,16 +1010,17 @@ export function ProfileModal({
                           <>
                             {profile.friends.length === 0 ? (
                               <div className="py-8 text-center">
-                                <p className="text-sm font-medium text-slate-700">No friends yet</p>
-                                <p className="mt-1 text-xs text-slate-500">
+                                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No friends yet</p>
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                   Search someone by username to send your first friend request.
                                 </p>
                               </div>
                             ) : (
-                              <ul className="divide-y divide-slate-100">
+                              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                                 {profile.friends.map((friend) => {
                                   const dmRoomId = myFriendRoomByUserId[friend.id];
                                   const isOnline = onlineUserIds.has(friend.id);
+                                  const isVerified = isUserVerified(friend, moderationMap);
                                   return (
                                     <li
                                       key={friend.id}
@@ -1012,10 +1040,13 @@ export function ProfileModal({
                                           online={isOnline}
                                         />
                                         <div className="min-w-0">
-                                          <p className="truncate text-xs font-semibold text-slate-900">
-                                            {friend.displayName}
-                                          </p>
-                                          <p className="truncate font-mono text-[11px] text-slate-500">
+                                          <div className="flex items-center gap-1">
+                                            <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                              {friend.displayName}
+                                            </p>
+                                            {isVerified && <VerifiedBadge size="sm" />}
+                                          </div>
+                                          <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                             @{friend.username}
                                           </p>
                                         </div>
@@ -1028,9 +1059,9 @@ export function ProfileModal({
                                             onOpenChat(dmRoomId);
                                             onClose();
                                           }}
-                                          className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                          className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
                                         >
-                                          <MessageSquare className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                                          <MessageSquare className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                                           <span>Chat</span>
                                         </button>
                                       )}
@@ -1046,9 +1077,9 @@ export function ProfileModal({
                         {activeTab === 'blocked' && profile.isSelf && (
                           <>
                             {blockedUsers.length === 0 ? (
-                              <p className="py-8 text-center text-xs text-slate-500">No blocked users.</p>
+                              <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">No blocked users.</p>
                             ) : (
-                              <ul className="divide-y divide-slate-100">
+                              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                                 {blockedUsers.map((blocked) => (
                                   <li
                                     key={blocked.id}
@@ -1062,10 +1093,10 @@ export function ProfileModal({
                                         size="sm"
                                       />
                                       <div className="min-w-0">
-                                        <p className="truncate text-xs font-medium text-slate-900">
+                                        <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
                                           {blocked.displayName}
                                         </p>
-                                        <p className="truncate font-mono text-[11px] text-slate-500">
+                                        <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                           @{blocked.username}
                                         </p>
                                       </div>
@@ -1074,7 +1105,7 @@ export function ProfileModal({
                                       type="button"
                                       disabled={unblockingId === blocked.id}
                                       onClick={() => void handleUnblock(blocked.id)}
-                                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60"
                                     >
                                       <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
                                       <span>{unblockingId === blocked.id ? 'Unblocking...' : 'Unblock'}</span>

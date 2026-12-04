@@ -18,7 +18,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = 'Something went wrong while loading ForVasu.';
+    let readable = 'Something went wrong while loading ForUs.';
     try {
       const parsed = JSON.parse(error.message) as { error?: string };
       if (parsed?.error) {

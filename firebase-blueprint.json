@@ -634,6 +634,204 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Owner-only privacy, chat, notification, theme, close friends, and optional App Lock PIN preferences.",
+      "type": "object",
+      "properties": {
+        "showActivityStatus": { "type": "boolean" },
+        "sendReadReceipts": { "type": "boolean" },
+        "showTypingIndicator": { "type": "boolean" },
+        "allowFriendRequests": { "type": "boolean" },
+        "defaultDisappear24h": { "type": "boolean" },
+        "enterToSend": { "type": "boolean" },
+        "soundEffects": { "type": "boolean" },
+        "compactMode": { "type": "boolean" },
+        "highContrastBubbles": { "type": "boolean" },
+        "reducedMotion": { "type": "boolean" },
+        "hideMessagePreview": { "type": "boolean" },
+        "themeMode": { "type": "string", "enum": ["light", "dark"] },
+        "notificationTone": { "type": "string", "enum": ["classic", "chime", "pop", "soft"] },
+        "appLockEnabled": { "type": "boolean" },
+        "appLockPinHash": { "type": "string", "maxLength": 128 },
+        "closeFriendIds": { "type": "array" },
+        "lastSeenChangelogMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "showActivityStatus",
+        "sendReadReceipts",
+        "showTypingIndicator",
+        "allowFriendRequests",
+        "defaultDisappear24h",
+        "enterToSend",
+        "soundEffects",
+        "compactMode",
+        "highContrastBubbles",
+        "reducedMotion",
+        "hideMessagePreview",
+        "updatedAt"
+      ]
+    },
+    "StoryViewRecord": {
+      "title": "StoryViewRecord",
+      "description": "Persistent view receipt for a 24-hour story readable by the story author and viewer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewedAtMs": { "type": "number" },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storyId", "authorId", "viewerId", "viewedAtMs", "viewedAt"]
+    },
+    "StoryReactionRecord": {
+      "title": "StoryReactionRecord",
+      "description": "Emoji reaction sent by a friend on a 24-hour story.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "updatedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storyId", "authorId", "userId", "emoji", "updatedAtMs", "updatedAt"]
+    },
+    "GroupPoll": {
+      "title": "GroupPoll",
+      "description": "Interactive poll inside a friends-only group chat with per-user voting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array" },
+        "question": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "options": { "type": "array" },
+        "votesByUser": { "type": "object" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "creatorId",
+        "memberIds",
+        "question",
+        "options",
+        "votesByUser",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserModeration": {
+      "title": "UserModeration",
+      "description": "Developer-managed verification badge override and account suspension state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suspended": { "type": "boolean" },
+        "verifiedOverride": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "updatedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "suspended", "verifiedOverride", "reason", "updatedAtMs", "updatedAt"]
+    },
+    "Changelog": {
+      "title": "Changelog",
+      "description": "Release notes published by the developer for the What's New banner and changelog modal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "title", "summary", "authorUsername", "createdAtMs", "createdAt"]
+    },
+    "Feedback": {
+      "title": "Feedback",
+      "description": "User-submitted feedback, bug reports, and feature ideas readable by the developer account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._\\-]+$"
+        },
+        "authorDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorAvatarColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["bug", "feature", "ui", "privacy", "general"]
+        },
+        "rating": { "type": "number" },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500
+        },
+        "deviceInfo": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewed", "resolved"]
+        },
+        "developerNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorUsername",
+        "authorDisplayName",
+        "authorAvatarColor",
+        "category",
+        "rating",
+        "message",
+        "status",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -692,6 +890,34 @@
     "/calls/{callId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/CallCandidate" },
       "description": "WebRTC ICE candidates for a call."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only privacy, chat, notification, theme, close friends, and App Lock settings."
+    },
+    "/storyViews/{viewId}": {
+      "schema": { "$ref": "#/entities/StoryViewRecord" },
+      "description": "Persistent story view receipts readable by story author and viewer."
+    },
+    "/storyReactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/StoryReactionRecord" },
+      "description": "Persistent emoji reactions on 24h stories."
+    },
+    "/groupPolls/{pollId}": {
+      "schema": { "$ref": "#/entities/GroupPoll" },
+      "description": "Interactive polls inside friends-only group chats."
+    },
+    "/userModeration/{userId}": {
+      "schema": { "$ref": "#/entities/UserModeration" },
+      "description": "Developer-managed account verification and suspension state."
+    },
+    "/changelogs/{changelogId}": {
+      "schema": { "$ref": "#/entities/Changelog" },
+      "description": "App-wide changelog entries published by the developer."
+    },
+    "/feedbacks/{feedbackId}": {
+      "schema": { "$ref": "#/entities/Feedback" },
+      "description": "User feedback reports and feature requests visible to the author and developer account."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/Group" },

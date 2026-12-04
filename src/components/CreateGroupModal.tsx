@@ -140,19 +140,19 @@ export function CreateGroupModal({
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl"
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-[#FFEC1F]">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950">
                   <Users className="h-4 w-4" aria-hidden="true" />
                 </div>
                 <div>
-                  <h2 className="font-display text-base font-semibold text-slate-900">
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                     {isEditing ? 'Group Info & Members' : 'New Friends Group'}
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     {isEditing
                       ? `${editingGroup?.memberIds.length ?? 0} members`
                       : 'Add accepted friends to start a group chat'}
@@ -164,14 +164,14 @@ export function CreateGroupModal({
                 disabled={submitting}
                 onClick={onClose}
                 aria-label="Close modal"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             {error && (
-              <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300">
                 {error}
               </div>
             )}
@@ -180,7 +180,7 @@ export function CreateGroupModal({
               <div>
                 <label
                   htmlFor="group-name-input"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
                 >
                   Group Name
                 </label>
@@ -192,13 +192,13 @@ export function CreateGroupModal({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Weekend Plans, Study Squad..."
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none disabled:bg-slate-50"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none disabled:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:disabled:bg-slate-800/50"
                 />
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-semibold text-slate-700">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {isCreator ? 'Select Friends' : 'Group Members'}
                   </span>
                   <span className="font-mono text-xs text-slate-400">
@@ -207,11 +207,11 @@ export function CreateGroupModal({
                 </div>
 
                 {friends.length === 0 ? (
-                  <p className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                  <p className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
                     Add at least 1 friend first before creating a group chat.
                   </p>
                 ) : (
-                  <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
                     {friends.map((f) => {
                       const isSelected = selectedIds.has(f.id);
                       if (!isCreator && !isSelected) return null;
@@ -221,7 +221,7 @@ export function CreateGroupModal({
                             type="button"
                             disabled={!isCreator || submitting}
                             onClick={() => toggleFriend(f.id)}
-                            className="flex w-full min-h-[48px] items-center justify-between gap-3 px-3 py-2 text-left hover:bg-slate-50 disabled:cursor-default"
+                            className="flex w-full min-h-[48px] items-center justify-between gap-3 px-3 py-2 text-left hover:bg-slate-50 disabled:cursor-default dark:hover:bg-slate-800/50"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <Avatar
@@ -231,10 +231,10 @@ export function CreateGroupModal({
                                 size="sm"
                               />
                               <div className="min-w-0">
-                                <p className="truncate text-sm font-medium text-slate-900">
+                                <p className="truncate text-sm font-medium text-slate-900 dark:text-white">
                                   {f.displayName}
                                 </p>
-                                <p className="truncate font-mono text-xs text-slate-500">
+                                <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                                   @{f.username}
                                 </p>
                               </div>
@@ -244,7 +244,7 @@ export function CreateGroupModal({
                                 className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
                                   isSelected
                                     ? 'border-blue-600 bg-blue-600 text-white'
-                                    : 'border-slate-300 bg-white'
+                                    : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
                                 }`}
                               >
                                 {isSelected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -264,7 +264,7 @@ export function CreateGroupModal({
                     type="button"
                     disabled={submitting}
                     onClick={() => void handleDelete()}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Delete Group</span>
@@ -280,7 +280,7 @@ export function CreateGroupModal({
                         ? 'Minimum 2 members required'
                         : 'Leave group'
                     }
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   >
                     <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Leave Group</span>
@@ -292,7 +292,7 @@ export function CreateGroupModal({
                     type="button"
                     disabled={submitting}
                     onClick={onClose}
-                    className="min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     Close
                   </button>

@@ -1,26 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   ArrowDown,
   Ban,
+  BarChart3,
   Bookmark,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
   Download,
   Eraser,
   Flame,
+  FolderOpen,
+  Forward,
+  Home,
   ImagePlus,
+  Lock,
   LogOut,
   Menu,
+  MessageCircle,
   MessageSquare,
   Mic,
   MoreVertical,
   Palette,
-  Phone,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -29,27 +36,35 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
+  Smile,
   SmilePlus,
+  Sparkles,
   Square,
   Timer,
   Trash2,
+  Trophy,
   User,
   UserMinus,
   UserPlus,
   Users,
-  Video,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { auth } from '../firebase';
 import {
   acceptFriendRequest,
   blockUser,
   computeChatStreak,
   declineOrCancelFriendRequest,
+  DEFAULT_USER_SETTINGS,
   deleteGroupMessage,
   deleteMessageFromRoom,
+  editGroupMessage,
+  editMessageInRoom,
   ensureDeveloperChatForUser,
+  forwardMessageToTarget,
   isDeveloperUser,
   MAX_MEDIA_DATA_URL_LENGTH,
   openAndBurnViewOnceSnap,
@@ -57,17 +72,20 @@ import {
   saveMessageBookmark,
   sendMessageToGroup,
   sendMessageToRoom,
+  subscribeAllModerationRecords,
   subscribeBlockedUsers,
-  subscribeCalls,
+  subscribeChangelogs,
   subscribeChatPrefs,
   subscribeFriendRequests,
   subscribeGroupMessages,
+  subscribeGroupPolls,
   subscribePublicUser,
   subscribeRoomMessages,
   subscribeSavedMessages,
   subscribeStories,
   subscribeUserGroups,
   subscribeUserRooms,
+  subscribeUserSettings,
   syncMyFriendsCount,
   toggleGroupMessageReaction,
   toggleMessageReaction,
@@ -75,37 +93,53 @@ import {
   updateGroupTypingCursor,
   updateMyPresence,
   updateRoomActivityCursor,
+  updateUserSettings,
   upsertChatPref,
+  voteGroupPoll,
 } from '../services/firestoreChat';
 import type { RawRoomDoc } from '../services/firestoreChat';
 import type {
-  CallKind,
-  CallSession,
+  ChangelogItem,
   ChatMessage,
   ChatPref,
   ChatTheme,
   FriendRequestItem,
   GroupChat,
+  GroupPoll,
   PublicUser,
   Room,
   SavedMessageItem,
   StoryItem,
+  UserModerationRecord,
+  UserSettings,
 } from '../types/chat';
+import type { StickerPackItem } from '../utils/messageFormat';
 import { playNotificationChime } from '../utils/sound';
 import { AddFriendModal } from './AddFriendModal';
 import { AdminModal } from './AdminModal';
-import { Avatar, VerifiedBadge } from './Avatar';
-import { CallModal } from './CallModal';
-import type { OutgoingCallRequest } from './CallModal';
+import { Avatar, isUserVerified, VerifiedBadge } from './Avatar';
+import { ChangelogModal, LinkPreviewList } from './ChangelogModal';
 import { CreateGroupModal } from './CreateGroupModal';
+import { ForwardModal } from './ForwardModal';
+import { GroupPollCard, GroupPollModal } from './GroupPollModal';
+import { MediaVaultModal } from './MediaVaultModal';
+import { PhotoEditorModal } from './PhotoEditorModal';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SavedMessagesModal } from './SavedMessagesModal';
+import { SettingsModal } from './SettingsModal';
+import { StickerCard, StickerDrawer } from './StickerDrawer';
 import { StoriesAndNotesStrip } from './StoriesAndNotesStrip';
+import {
+  StreakLeaderboardModal,
+  type StreakEntry,
+} from './StreakLeaderboardModal';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 interface ChatWorkspaceProps {
   currentUser: PublicUser;
   onUserUpdated: (user: PublicUser) => void;
+  onLockAppNow?: () => void;
   onSignOut: () => void;
 }
 
@@ -129,14 +163,14 @@ const CHAT_THEMES: Record<ChatTheme, ThemeStyle> = {
   default: {
     label: 'Studio Canvas',
     swatch: '#F7F8FA',
-    bgClass: 'bg-[#f7f8fa] chat-canvas-dots',
+    bgClass: 'bg-[#f7f8fa] chat-canvas-dots dark:bg-slate-950',
     isDark: false,
-    textClass: 'text-slate-800',
+    textClass: 'text-slate-800 dark:text-slate-100',
     mutedClass: 'text-slate-400',
-    hoverClass: 'hover:bg-slate-200/35',
-    dividerClass: 'bg-slate-200/90',
-    replyClass: 'bg-slate-100 text-slate-600',
-    reactionDefaultClass: 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100',
+    hoverClass: 'hover:bg-slate-200/35 dark:hover:bg-slate-900/60',
+    dividerClass: 'bg-slate-200/90 dark:bg-slate-800',
+    replyClass: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-200',
+    reactionDefaultClass: 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
   },
   ocean: {
     label: 'Ocean Mist',
@@ -243,6 +277,7 @@ function formatDuration(ms?: number | null): string {
 export function ChatWorkspace({
   currentUser,
   onUserUpdated,
+  onLockAppNow,
   onSignOut,
 }: ChatWorkspaceProps) {
   const [rawRooms, setRawRooms] = useState<RawRoomDoc[]>([]);
@@ -300,14 +335,26 @@ export function ChatWorkspace({
   const [savedModalOpen, setSavedModalOpen] = useState(false);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<GroupChat | null>(null);
-  const [calls, setCalls] = useState<CallSession[]>([]);
-  const [outgoingCallRequest, setOutgoingCallRequest] = useState<OutgoingCallRequest | null>(null);
-  const [dismissedCallIds, setDismissedCallIds] = useState<Set<string>>(() => new Set());
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [chatSearchCursor, setChatSearchCursor] = useState(0);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [sidebarFeedTab, setSidebarFeedTab] = useState<'all' | 'friends' | 'groups'>('all');
+  const [moderationMap, setModerationMap] = useState<Record<string, UserModerationRecord>>({});
+  const [changelogs, setChangelogs] = useState<ChangelogItem[]>([]);
+  const [changelogModalOpen, setChangelogModalOpen] = useState(false);
+  const [groupPollsById, setGroupPollsById] = useState<Record<string, GroupPoll>>({});
+  const [pollModalOpen, setPollModalOpen] = useState(false);
+  const [mediaVaultOpen, setMediaVaultOpen] = useState(false);
+  const [streakModalOpen, setStreakModalOpen] = useState(false);
+  const [stickerDrawerOpen, setStickerDrawerOpen] = useState(false);
+  const [photoEditorOpen, setPhotoEditorOpen] = useState(false);
+  const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -316,6 +363,7 @@ export function ChatWorkspace({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
   const soundMutedRef = useRef(soundMuted);
+  const userSettingsRef = useRef<UserSettings>(userSettings);
   const lastTypingPingRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
@@ -343,6 +391,20 @@ export function ChatWorkspace({
   useEffect(() => {
     soundMutedRef.current = soundMuted;
   }, [soundMuted]);
+
+  useEffect(() => {
+    userSettingsRef.current = userSettings;
+    setSoundMuted(!userSettings.soundEffects);
+  }, [userSettings]);
+
+  useEffect(() => {
+    setDisappear24hMode(userSettings.defaultDisappear24h);
+  }, [userSettings.defaultDisappear24h]);
+
+  useEffect(() => {
+    const unsub = subscribeUserSettings(currentUser.id, setUserSettings);
+    return () => unsub();
+  }, [currentUser.id]);
 
   useEffect(() => {
     otherUsersRef.current = otherUsersById;
@@ -397,14 +459,17 @@ export function ChatWorkspace({
   );
 
   const onlineUserIds = useMemo(() => {
-    const set = new Set<string>([currentUser.id]);
+    const set = new Set<string>();
+    if (userSettings.showActivityStatus) {
+      set.add(currentUser.id);
+    }
     for (const [uid, u] of Object.entries(otherUsersById)) {
       if (u.online && u.lastSeenAt && nowTick - u.lastSeenAt < 2 * 60 * 1000) {
         set.add(uid);
       }
     }
     return set;
-  }, [currentUser.id, otherUsersById, nowTick]);
+  }, [currentUser.id, otherUsersById, nowTick, userSettings.showActivityStatus]);
 
   // Periodic tick to expire typing indicators, stale presence & stories
   useEffect(() => {
@@ -412,8 +477,13 @@ export function ChatWorkspace({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Presence heartbeat
+  // Presence heartbeat (respects showActivityStatus privacy setting)
   useEffect(() => {
+    if (!userSettings.showActivityStatus) {
+      void updateMyPresence(currentUser.id, false).catch(() => {});
+      return;
+    }
+
     void updateMyPresence(currentUser.id, true).catch(() => {});
     const heartbeat = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -435,7 +505,7 @@ export function ChatWorkspace({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, userSettings.showActivityStatus]);
 
   // Sync friendsCount on own public profile whenever friend count changes
   useEffect(() => {
@@ -445,7 +515,7 @@ export function ChatWorkspace({
     }
   }, [bootstrapLoading, rawRooms.length, currentUser.id, currentUser.friendsCount]);
 
-  // Subscribe to rooms, groups, friend requests, blocks, stories, chatPrefs, savedMessages, calls
+  // Subscribe to rooms, groups, friend requests, blocks, stories, chatPrefs, savedMessages
   useEffect(() => {
     setBootstrapLoading(true);
     setBootstrapError(null);
@@ -472,7 +542,7 @@ export function ChatWorkspace({
       if (seenIncomingReqIdsRef.current !== null) {
         const hasNew = incoming.some((r) => !seenIncomingReqIdsRef.current!.has(r.id));
         if (hasNew && !soundMutedRef.current) {
-          playNotificationChime('request');
+          playNotificationChime('request', userSettingsRef.current.notificationTone);
         }
       }
       seenIncomingReqIdsRef.current = new Set(incoming.map((r) => r.id));
@@ -484,7 +554,8 @@ export function ChatWorkspace({
     const unsubStories = subscribeStories(currentUser.id, setStories);
     const unsubPrefs = subscribeChatPrefs(currentUser.id, setChatPrefsByRoomId);
     const unsubSaved = subscribeSavedMessages(currentUser.id, setSavedMessages);
-    const unsubCalls = subscribeCalls(currentUser.id, setCalls);
+    const unsubModeration = subscribeAllModerationRecords(setModerationMap);
+    const unsubChangelogs = subscribeChangelogs(setChangelogs);
 
     return () => {
       unsubRooms();
@@ -494,7 +565,8 @@ export function ChatWorkspace({
       unsubStories();
       unsubPrefs();
       unsubSaved();
-      unsubCalls();
+      unsubModeration();
+      unsubChangelogs();
     };
   }, [currentUser.id]);
 
@@ -572,10 +644,13 @@ export function ChatWorkspace({
     setChatSearchOpen(false);
     setChatSearchQuery('');
     setChatSearchCursor(0);
-    if (isRecording) {
+    setStickerDrawerOpen(false);
+    setEditingMessage(null);
+    setEditingDraft('');
+    if (mediaRecorderRef.current || mediaStreamRef.current) {
       stopRecordingCleanup(true);
     }
-  }, [activeRoomId, isRecording, stopRecordingCleanup]);
+  }, [activeRoomId, stopRecordingCleanup]);
 
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
@@ -587,6 +662,14 @@ export function ChatWorkspace({
         setConfirmAction(null);
         setShowLogoutConfirm(false);
         setChatSearchOpen(false);
+        setStickerDrawerOpen(false);
+        setEditingMessage(null);
+        setForwardingMessage(null);
+        setChangelogModalOpen(false);
+        setPollModalOpen(false);
+        setMediaVaultOpen(false);
+        setStreakModalOpen(false);
+        setPhotoEditorOpen(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -594,14 +677,15 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
-    if (!headerMenuOpen && !openReactionMsgId) return;
+    if (!headerMenuOpen && !openReactionMsgId && !stickerDrawerOpen) return;
     function onWindowClick() {
       setHeaderMenuOpen(false);
       setOpenReactionMsgId(null);
+      setStickerDrawerOpen(false);
     }
     window.addEventListener('click', onWindowClick);
     return () => window.removeEventListener('click', onWindowClick);
-  }, [headerMenuOpen, openReactionMsgId]);
+  }, [headerMenuOpen, openReactionMsgId, stickerDrawerOpen]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = messageScrollRef.current;
@@ -650,7 +734,7 @@ export function ChatWorkspace({
             );
             if (newIncoming.length > 0) {
               if (!soundMutedRef.current) {
-                playNotificationChime('message');
+                playNotificationChime('message', userSettingsRef.current.notificationTone);
               }
               const now = Date.now();
               if (raw.id === activeRoomIdRef.current && document.visibilityState === 'visible') {
@@ -658,7 +742,7 @@ export function ChatWorkspace({
                   room: syntheticRoom,
                   myUid: currentUser.id,
                   deliveredAtMs: now,
-                  seenAtMs: now,
+                  seenAtMs: userSettingsRef.current.sendReadReceipts ? now : undefined,
                 });
                 void upsertChatPref({
                   myUid: currentUser.id,
@@ -684,7 +768,7 @@ export function ChatWorkspace({
                 room: syntheticRoom,
                 myUid: currentUser.id,
                 deliveredAtMs: now,
-                seenAtMs: isActive ? now : undefined,
+                seenAtMs: isActive && userSettingsRef.current.sendReadReceipts ? now : undefined,
               });
               if (isActive) {
                 void upsertChatPref({
@@ -738,7 +822,7 @@ export function ChatWorkspace({
             );
             if (newIncoming.length > 0) {
               if (!soundMutedRef.current) {
-                playNotificationChime('message');
+                playNotificationChime('message', userSettingsRef.current.notificationTone);
               }
               if (gid === activeRoomIdRef.current && document.visibilityState === 'visible') {
                 void upsertChatPref({
@@ -787,7 +871,7 @@ export function ChatWorkspace({
           },
           myUid: currentUser.id,
           deliveredAtMs: now,
-          seenAtMs: now,
+          seenAtMs: userSettingsRef.current.sendReadReceipts ? now : undefined,
         });
       }
 
@@ -835,10 +919,21 @@ export function ChatWorkspace({
     [groups, activeRoomId],
   );
 
+  useEffect(() => {
+    if (!activeGroup?.id) {
+      setGroupPollsById({});
+      return;
+    }
+    const unsub = subscribeGroupPolls(activeGroup.id, currentUser.id, setGroupPollsById);
+    return () => unsub();
+  }, [activeGroup?.id, currentUser.id]);
+
   const activeConversationName = activeRoom?.name ?? activeGroup?.name ?? '';
   const activePref = activeRoomId ? chatPrefsByRoomId[activeRoomId] : undefined;
   const activeThemeKey: ChatTheme = activePref?.theme ?? 'default';
   const activeTheme = CHAT_THEMES[activeThemeKey] ?? CHAT_THEMES.default;
+  const effectiveThemeIsDark =
+    activeTheme.isDark || (activeThemeKey === 'default' && userSettings.themeMode === 'dark');
 
   const myFriendRoomByUserId = useMemo(() => {
     const map: Record<string, string> = {};
@@ -880,6 +975,29 @@ export function ChatWorkspace({
     }
     return map;
   }, [rawRooms, messagesByRoom]);
+
+  const streakLeaderboardEntries = useMemo<StreakEntry[]>(() => {
+    const list: StreakEntry[] = [];
+    for (const room of rooms) {
+      const streakDays = streakByRoomId[room.id] ?? 0;
+      if (streakDays > 0 && room.otherUser) {
+        list.push({
+          room,
+          friend: room.otherUser,
+          streakDays,
+        });
+      }
+    }
+    return list.sort(
+      (a, b) =>
+        b.streakDays - a.streakDays ||
+        a.friend.displayName.localeCompare(b.friend.displayName),
+    );
+  }, [rooms, streakByRoomId]);
+
+  const latestChangelogMs = changelogs[0]?.createdAtMs ?? 0;
+  const hasUnreadChangelog =
+    latestChangelogMs > 0 && latestChangelogMs > (userSettings.lastSeenChangelogMs ?? 0);
 
   const savedMessageIds = useMemo(
     () => new Set(savedMessages.map((s) => s.id)),
@@ -1030,27 +1148,6 @@ export function ChatWorkspace({
     }
   }, [focusedMatchId]);
 
-  // Live incoming or active WebRTC call
-  const liveCall = useMemo(() => {
-    const now = Date.now();
-    return (
-      calls.find(
-        (c) =>
-          !dismissedCallIds.has(c.id) &&
-          (c.status === 'active' || (c.status === 'ringing' && now - c.createdAtMs < 90_000)),
-      ) ?? null
-    );
-  }, [calls, dismissedCallIds]);
-
-  const callPeerUser = useMemo(() => {
-    if (liveCall) {
-      const peerUid =
-        liveCall.callerId === currentUser.id ? liveCall.calleeId : liveCall.callerId;
-      return otherUsersById[peerUid] ?? null;
-    }
-    return outgoingCallRequest?.callee ?? null;
-  }, [liveCall, outgoingCallRequest, currentUser.id, otherUsersById]);
-
   async function handleAcceptRequest(requestId: string) {
     setBusyRequestId(requestId);
     setActionError(null);
@@ -1133,6 +1230,10 @@ export function ChatWorkspace({
   function handleDraftChange(value: string) {
     setDraft(value);
     if (!activeRoom && !activeGroup) return;
+    if (!userSettingsRef.current.showTypingIndicator) {
+      emitTypingStop(activeRoom, activeGroup);
+      return;
+    }
     if (value.trim().length > 0) {
       const now = Date.now();
       if (now - lastTypingPingRef.current > 2000) {
@@ -1262,6 +1363,8 @@ export function ChatWorkspace({
       return;
     }
 
+    setActionError(null);
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaStreamRef.current = stream;
@@ -1274,10 +1377,25 @@ export function ChatWorkspace({
         'audio/ogg;codecs=opus',
         'audio/mp4',
       ];
-      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
-      const recorder = supportedType
-        ? new MediaRecorder(stream, { mimeType: supportedType, audioBitsPerSecond: 24000 })
-        : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      const supportedType =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t))
+          : undefined;
+
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedType
+          ? new MediaRecorder(stream, { mimeType: supportedType, audioBitsPerSecond: 24000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      } catch {
+        try {
+          recorder = supportedType
+            ? new MediaRecorder(stream, { mimeType: supportedType })
+            : new MediaRecorder(stream);
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
+      }
 
       mediaRecorderRef.current = recorder;
       const targetRoom = activeRoom;
@@ -1286,9 +1404,14 @@ export function ChatWorkspace({
       const pendingDisappear = disappear24hMode ? DISAPPEAR_24H_MS : null;
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) {
+        if (ev.data && ev.data.size > 0) {
           audioChunksRef.current.push(ev.data);
         }
+      };
+
+      recorder.onerror = () => {
+        stopRecordingCleanup(true);
+        setActionError('Voice recording failed. Please try again.');
       };
 
       recorder.onstop = () => {
@@ -1304,19 +1427,32 @@ export function ChatWorkspace({
         }
 
         const durationMs = Math.max(500, Date.now() - recordingStartedAtRef.current);
-        const blob = new Blob(audioChunksRef.current, {
-          type: (recorder.mimeType || 'audio/webm').split(';')[0],
-        });
+        const rawMime =
+          recorder.mimeType ||
+          supportedType ||
+          audioChunksRef.current[0]?.type ||
+          'audio/webm';
+        let normalizedMime = rawMime.split(';')[0].trim().toLowerCase();
+        if (normalizedMime === 'video/webm') normalizedMime = 'audio/webm';
+        if (!normalizedMime.startsWith('audio/')) normalizedMime = 'audio/webm';
+
+        const blob = new Blob(audioChunksRef.current, { type: normalizedMime });
         audioChunksRef.current = [];
-        if (blob.size < 200) {
-          setActionError('Voice note was too short.');
+        if (blob.size < 100) {
+          setActionError('Voice note was too short or no audio was captured.');
           return;
         }
 
         const reader = new FileReader();
+        reader.onerror = () => {
+          setActionError('Could not process voice recording.');
+        };
         reader.onload = () => {
           const dataUrl = typeof reader.result === 'string' ? reader.result : null;
-          if (!dataUrl) return;
+          if (!dataUrl) {
+            setActionError('Could not process voice recording.');
+            return;
+          }
           void uploadAndSendVoiceNote(
             targetRoom,
             targetGroup,
@@ -1332,7 +1468,12 @@ export function ChatWorkspace({
       recordingStartedAtRef.current = Date.now();
       setRecordingMs(0);
       setIsRecording(true);
-      recorder.start(250);
+
+      try {
+        recorder.start(250);
+      } catch {
+        recorder.start();
+      }
 
       recordingTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - recordingStartedAtRef.current;
@@ -1342,6 +1483,14 @@ export function ChatWorkspace({
         }
       }, 250);
     } catch {
+      if (mediaStreamRef.current) {
+        for (const track of mediaStreamRef.current.getTracks()) {
+          track.stop();
+        }
+        mediaStreamRef.current = null;
+      }
+      setIsRecording(false);
+      setRecordingMs(0);
       setActionError('Microphone permission denied or unavailable.');
     }
   }
@@ -1501,7 +1650,7 @@ export function ChatWorkspace({
   }
 
   function handleComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && userSettings.enterToSend) {
       e.preventDefault();
       void submitMessage();
     }
@@ -1571,16 +1720,6 @@ export function ChatWorkspace({
     }
   }
 
-  function handleStartCall(kind: CallKind) {
-    if (!activeRoom || !activeRoom.otherUser) return;
-    if (liveCall || outgoingCallRequest) return;
-    setOutgoingCallRequest({
-      roomId: activeRoom.id,
-      callee: activeRoom.otherUser,
-      kind,
-    });
-  }
-
   function handleScrollMessages() {
     const el = messageScrollRef.current;
     if (!el) return;
@@ -1588,6 +1727,113 @@ export function ChatWorkspace({
     const nearBottom = distanceFromBottom < 80;
     shouldStickToBottomRef.current = nearBottom;
     setShowJumpToBottom(!nearBottom);
+  }
+
+  async function handleSendSticker(sticker: StickerPackItem) {
+    if ((!activeRoom && !activeGroup) || uploadingMedia) return;
+    setStickerDrawerOpen(false);
+    setActionError(null);
+    const disappearAfterMs = disappear24hMode ? DISAPPEAR_24H_MS : null;
+    try {
+      if (activeRoom) {
+        await sendMessageToRoom({
+          room: activeRoom,
+          myUid: currentUser.id,
+          content: '',
+          stickerId: sticker.id,
+          disappearAfterMs,
+        });
+      } else if (activeGroup) {
+        await sendMessageToGroup({
+          group: activeGroup,
+          myUid: currentUser.id,
+          content: '',
+          stickerId: sticker.id,
+          disappearAfterMs,
+        });
+      }
+      requestAnimationFrame(() => scrollToBottom('smooth'));
+    } catch {
+      setActionError('Could not send sticker.');
+    }
+  }
+
+  function handleStartEditMessage(msg: ChatMessage) {
+    setEditingMessage(msg);
+    setEditingDraft(msg.content);
+  }
+
+  async function handleSaveEditedMessage() {
+    if (!editingMessage || savingEdit) return;
+    const trimmed = editingDraft.trim();
+    if (!trimmed) {
+      setActionError('Message cannot be empty.');
+      return;
+    }
+    setSavingEdit(true);
+    setActionError(null);
+    try {
+      if (activeRoom) {
+        await editMessageInRoom({
+          roomId: activeRoom.id,
+          message: editingMessage,
+          myUid: currentUser.id,
+          newContent: trimmed,
+        });
+      } else if (activeGroup) {
+        await editGroupMessage({
+          groupId: activeGroup.id,
+          message: editingMessage,
+          myUid: currentUser.id,
+          newContent: trimmed,
+        });
+      }
+      setEditingMessage(null);
+      setEditingDraft('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not edit message.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleVotePoll(pollId: string, optionIndex: number) {
+    try {
+      await voteGroupPoll(pollId, currentUser.id, optionIndex);
+    } catch {
+      setActionError('Could not submit vote.');
+    }
+  }
+
+  async function handleForwardToRoom(targetRoom: Room) {
+    if (!forwardingMessage) return;
+    await forwardMessageToTarget({
+      myUid: currentUser.id,
+      sourceMessage: forwardingMessage,
+      targetRoom,
+    });
+    setActiveRoomId(targetRoom.id);
+    setSidebarOpen(false);
+  }
+
+  async function handleForwardToGroup(targetGroup: GroupChat) {
+    if (!forwardingMessage) return;
+    await forwardMessageToTarget({
+      myUid: currentUser.id,
+      sourceMessage: forwardingMessage,
+      targetGroup,
+    });
+    setActiveRoomId(targetGroup.id);
+    setSidebarOpen(false);
+  }
+
+  function handleOpenChangelog() {
+    setChangelogModalOpen(true);
+    if (latestChangelogMs > (userSettings.lastSeenChangelogMs ?? 0)) {
+      void updateUserSettings(currentUser.id, { lastSeenChangelogMs: latestChangelogMs }).catch(
+        () => {},
+      );
+    }
   }
 
   async function handleCopyUsername() {
@@ -1600,19 +1846,26 @@ export function ChatWorkspace({
     }
   }
 
-  const isCurrentUserDev = isDeveloperUser(currentUser.username);
+  const isCurrentUserDev =
+    isDeveloperUser(currentUser.username) || isDeveloperUser(auth.currentUser?.email);
+  const isCurrentUserVerified = isUserVerified(currentUser, moderationMap);
+  const isCurrentUserSuspended =
+    !isCurrentUserDev && Boolean(moderationMap[currentUser.id]?.suspended);
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-white border-r border-slate-200/80">
+    <div className="flex h-full flex-col bg-white border-r border-slate-200/80 dark:bg-slate-900 dark:border-slate-800">
       {/* Brand Header */}
-      <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3.5">
+      <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3.5 dark:border-slate-800">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-[#FFEC1F] shadow-xs">
-            <MessageSquare className="h-4.5 w-4.5" aria-hidden="true" />
-            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#FFEC1F] ring-2 ring-white" />
+          <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-800">
+            <img
+              src="/icon.png"
+              alt="ForUs Logo"
+              className="h-full w-full object-cover"
+            />
           </div>
-          <span className="font-display text-base font-bold tracking-tight text-slate-900">
-            ForVasu
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
+            ForUs
           </span>
         </div>
 
@@ -1623,7 +1876,7 @@ export function ChatWorkspace({
               onClick={() => setAdminModalOpen(true)}
               title="Developer & Admin Console"
               aria-label="Open Admin Console"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1633,7 +1886,7 @@ export function ChatWorkspace({
             onClick={() => setSavedModalOpen(true)}
             title="Saved Messages"
             aria-label="Saved Messages"
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
           >
             <Bookmark className="h-4 w-4" aria-hidden="true" />
             {savedMessages.length > 0 && (
@@ -1645,16 +1898,16 @@ export function ChatWorkspace({
           <button
             type="button"
             onClick={() => setAddFriendOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
           >
-            <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F]" aria-hidden="true" />
+            <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
             <span>Add</span>
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close sidebar"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -1665,6 +1918,7 @@ export function ChatWorkspace({
         currentUser={currentUser}
         friends={myFriendsList}
         stories={stories}
+        closeFriendIds={userSettings.closeFriendIds}
         onOpenFriendChat={(uid) => {
           const rid = myFriendRoomByUserId[uid];
           if (rid) {
@@ -1675,23 +1929,46 @@ export function ChatWorkspace({
       />
 
       {/* Search + Segmented Feed Tabs */}
-      <div className="px-3.5 pt-2.5 pb-2 border-b border-slate-200/70 space-y-2 bg-slate-50/40">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search chats, friends & groups..."
-            aria-label="Filter friends and groups"
-            className="block w-full min-h-[36px] rounded-xl border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-          />
+      <div className="px-3.5 pt-2.5 pb-2 border-b border-slate-200/70 space-y-2 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-950/40">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats & groups..."
+              aria-label="Filter friends and groups"
+              className="block w-full min-h-[36px] rounded-xl border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setStreakModalOpen(true)}
+            title="Streak Leaderboard"
+            aria-label="Streak Leaderboard"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-orange-500 hover:bg-orange-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+          >
+            <Trophy className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenChangelog}
+            title="What's New"
+            aria-label="What's New"
+            className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-blue-600 hover:bg-blue-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
+          >
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+            {hasUnreadChangelog && (
+              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-rose-500" />
+            )}
+          </button>
         </div>
 
-        <div className="grid grid-cols-3 rounded-xl bg-slate-200/60 p-0.5">
+        <div className="grid grid-cols-3 rounded-xl bg-slate-200/60 p-0.5 dark:bg-slate-800">
           {(['all', 'friends', 'groups'] as const).map((tabKey) => {
             const active = sidebarFeedTab === tabKey;
             const label =
@@ -1703,8 +1980,8 @@ export function ChatWorkspace({
                 onClick={() => setSidebarFeedTab(tabKey)}
                 className={`min-h-[30px] rounded-[10px] text-[11px] font-semibold transition-all whitespace-nowrap ${
                   active
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
                 {label}
@@ -1721,7 +1998,7 @@ export function ChatWorkspace({
               <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 Add Requests
               </h2>
-              <span className="font-mono text-xs font-bold text-blue-600 tabular-nums">
+              <span className="font-mono text-xs font-bold text-blue-600 dark:text-[#FFEC1F] tabular-nums">
                 {incomingRequests.length}
               </span>
             </div>
@@ -1729,7 +2006,10 @@ export function ChatWorkspace({
               {incomingRequests.map((req) => {
                 const isBusy = busyRequestId === req.id;
                 return (
-                  <li key={req.id} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3">
+                  <li
+                    key={req.id}
+                    className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/50"
+                  >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Avatar
                         name={req.user.displayName}
@@ -1739,12 +2019,12 @@ export function ChatWorkspace({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1 min-w-0">
-                          <p className="truncate text-sm font-semibold text-slate-900">
+                          <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                             {req.user.displayName}
                           </p>
-                          {isDeveloperUser(req.user.username) && <VerifiedBadge size="sm" />}
+                          {isUserVerified(req.user, moderationMap) && <VerifiedBadge size="sm" />}
                         </div>
-                        <p className="truncate font-mono text-xs text-slate-500">
+                        <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                           @{req.user.username}
                         </p>
                       </div>
@@ -1754,7 +2034,7 @@ export function ChatWorkspace({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleAcceptRequest(req.id)}
-                        className="flex-1 min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                        className="flex-1 min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950"
                       >
                         Accept
                       </button>
@@ -1762,7 +2042,7 @@ export function ChatWorkspace({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleDeclineOrCancelRequest(req.id)}
-                        className="min-h-[34px] rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60"
+                        className="min-h-[34px] rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                       >
                         Ignore
                       </button>
@@ -1786,18 +2066,18 @@ export function ChatWorkspace({
             </div>
 
             {filteredRooms.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600">
-                <p className="font-semibold text-slate-900">No chats yet</p>
-                <p className="mt-1 leading-relaxed text-slate-500">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+                <p className="font-semibold text-slate-900 dark:text-white">No chats yet</p>
+                <p className="mt-1 leading-relaxed text-slate-500 dark:text-slate-400">
                   Search someone by username or ID and send an add request. Chat opens once they
                   accept.
                 </p>
                 <button
                   type="button"
                   onClick={() => setAddFriendOpen(true)}
-                  className="mt-3 inline-flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="mt-3 inline-flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
                 >
-                  <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F]" aria-hidden="true" />
+                  <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                   <span>Find by Username</span>
                 </button>
               </div>
@@ -1810,7 +2090,7 @@ export function ChatWorkspace({
                   const unread = unreadByRoom[room.id] ?? 0;
                   const streak = streakByRoomId[room.id] ?? 0;
                   const isPinned = Boolean(chatPrefsByRoomId[room.id]?.pinned);
-                  const isDev = Boolean(otherUser && isDeveloperUser(otherUser.username));
+                  const isVerified = Boolean(otherUser && isUserVerified(otherUser, moderationMap));
 
                   return (
                     <li key={room.id}>
@@ -1822,8 +2102,8 @@ export function ChatWorkspace({
                         }}
                         className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-all ${
                           isActive
-                            ? 'bg-slate-900 text-white shadow-sm'
-                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                            ? 'bg-slate-900 text-white shadow-sm dark:bg-slate-800 dark:ring-1 dark:ring-slate-700'
+                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
@@ -1839,12 +2119,14 @@ export function ChatWorkspace({
                             <span className="flex items-center gap-1 min-w-0">
                               <span
                                 className={`truncate text-sm ${
-                                  unread > 0 && !isActive ? 'font-bold text-slate-900' : 'font-semibold'
+                                  unread > 0 && !isActive
+                                    ? 'font-bold text-slate-900 dark:text-white'
+                                    : 'font-semibold'
                                 }`}
                               >
                                 {room.name}
                               </span>
-                              {isDev && <VerifiedBadge size="sm" />}
+                              {isVerified && <VerifiedBadge size="sm" />}
                               {isPinned && (
                                 <Pin
                                   className={`h-3 w-3 shrink-0 ml-0.5 ${
@@ -1859,14 +2141,16 @@ export function ChatWorkspace({
                                 isActive
                                   ? 'text-slate-300'
                                   : unread > 0
-                                    ? 'font-semibold text-blue-600'
+                                    ? 'font-semibold text-blue-600 dark:text-[#FFEC1F]'
                                     : isOnline
-                                      ? 'text-emerald-600 font-medium'
+                                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                                       : 'text-slate-400'
                               }`}
                             >
                               {unread > 0 && !isActive
-                                ? `${unread} new ${unread === 1 ? 'message' : 'messages'}`
+                                ? userSettings.hideMessagePreview
+                                  ? 'New activity'
+                                  : `${unread} new ${unread === 1 ? 'message' : 'messages'}`
                                 : isOnline
                                   ? 'Active now'
                                   : formatLastSeen(otherUser?.lastSeenAt)}
@@ -1888,7 +2172,7 @@ export function ChatWorkspace({
                           )}
                           {unread > 0 && !isActive && (
                             <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 font-mono text-[11px] font-bold text-white tabular-nums">
-                              {unread}
+                              {userSettings.hideMessagePreview ? '•' : unread}
                             </span>
                           )}
                         </span>
@@ -1914,7 +2198,7 @@ export function ChatWorkspace({
                   setEditingGroup(null);
                   setGroupModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 <span>New Group</span>
@@ -1943,8 +2227,8 @@ export function ChatWorkspace({
                         }}
                         className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-all ${
                           isActive
-                            ? 'bg-slate-900 text-white shadow-sm'
-                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                            ? 'bg-slate-900 text-white shadow-sm dark:bg-slate-800 dark:ring-1 dark:ring-slate-700'
+                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
@@ -1972,7 +2256,7 @@ export function ChatWorkspace({
                         </span>
                         {unread > 0 && !isActive && (
                           <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 font-mono text-[11px] font-bold text-white tabular-nums shrink-0">
-                            {unread}
+                            {userSettings.hideMessagePreview ? '•' : unread}
                           </span>
                         )}
                       </button>
@@ -1998,13 +2282,13 @@ export function ChatWorkspace({
               {outgoingRequests.map((req) => (
                 <li
                   key={req.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50"
                 >
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-slate-900">
+                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                       {req.user.displayName}
                     </p>
-                    <p className="truncate font-mono text-[11px] text-slate-500">
+                    <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                       @{req.user.username} · Pending
                     </p>
                   </div>
@@ -2012,7 +2296,7 @@ export function ChatWorkspace({
                     type="button"
                     disabled={busyRequestId === req.id}
                     onClick={() => void handleDeclineOrCancelRequest(req.id)}
-                    className="shrink-0 text-xs font-semibold text-slate-500 hover:text-red-600"
+                    className="shrink-0 text-xs font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-rose-400"
                   >
                     Cancel
                   </button>
@@ -2023,7 +2307,68 @@ export function ChatWorkspace({
         )}
       </nav>
 
-      <div className="border-t border-slate-200/80 bg-white">
+      <div className="border-t border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
+        {/* Bottom Navigation Bar */}
+        <div className="grid grid-cols-4 border-b border-slate-100 bg-slate-50/80 px-2 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarFeedTab('all');
+              setSidebarOpen(false);
+            }}
+            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
+              sidebarFeedTab === 'all'
+                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
+                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+            }`}
+            title="Home / All Chats"
+          >
+            <Home className="h-4 w-4" aria-hidden="true" />
+            <span>Home</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarFeedTab('friends');
+              setSidebarOpen(false);
+            }}
+            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
+              sidebarFeedTab === 'friends'
+                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
+                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+            }`}
+            title="Friends / Direct Chats"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            <span>Chats</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarFeedTab('groups');
+              setSidebarOpen(false);
+            }}
+            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
+              sidebarFeedTab === 'groups'
+                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
+                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+            }`}
+            title="Groups"
+          >
+            <Compass className="h-4 w-4" aria-hidden="true" />
+            <span>Groups</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileUserId(currentUser.id)}
+            className="flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 transition-colors dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            title="My Profile & Settings"
+          >
+            <User className="h-4 w-4" aria-hidden="true" />
+            <span>Profile</span>
+          </button>
+        </div>
+
         <div className="flex items-center justify-between gap-2 p-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -2039,27 +2384,27 @@ export function ChatWorkspace({
                 avatarUrl={currentUser.avatarUrl}
                 size="md"
                 showPresence
-                online={true}
+                online={userSettings.showActivityStatus}
               />
             </button>
             <div className="min-w-0">
               <button
                 type="button"
                 onClick={() => setProfileUserId(currentUser.id)}
-                className="flex items-center gap-1 max-w-full text-left text-sm font-bold text-slate-900 hover:text-blue-600"
+                className="flex items-center gap-1 max-w-full text-left text-sm font-bold text-slate-900 hover:text-blue-600 dark:text-white dark:hover:text-[#FFEC1F]"
               >
                 <span className="truncate">{currentUser.displayName}</span>
-                {isCurrentUserDev && <VerifiedBadge size="sm" />}
+                {isCurrentUserVerified && <VerifiedBadge size="sm" />}
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopyUsername()}
                 title="Copy your username"
-                className="flex items-center gap-1 truncate font-mono text-xs text-slate-500 hover:text-slate-900"
+                className="flex items-center gap-1 truncate font-mono text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               >
                 <span>@{currentUser.username}</span>
                 {copiedId ? (
-                  <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3 w-3" aria-hidden="true" />
                 )}
@@ -2067,12 +2412,23 @@ export function ChatWorkspace({
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {userSettings.appLockEnabled && userSettings.appLockPinHash && onLockAppNow && (
+              <button
+                type="button"
+                onClick={onLockAppNow}
+                aria-label="Lock app now"
+                title="Lock ForUs with PIN"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-[#FFEC1F]"
+              >
+                <Lock className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setProfileUserId(currentUser.id)}
-              aria-label="My Profile"
-              title="My Profile"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              onClick={() => setSettingsModalOpen(true)}
+              aria-label="Open settings"
+              title="Settings, Privacy & Feedback"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <Settings className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -2081,15 +2437,25 @@ export function ChatWorkspace({
               onClick={() => setShowLogoutConfirm(true)}
               aria-label="Sign out"
               title="Sign out"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
-        <div className="px-3.5 py-1.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-400">
-          <span>Developers:</span>
-          <span className="font-semibold text-slate-600">Himanshu &amp; hmxerr</span>
+        <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+          <div>
+            <span>Developer: </span>
+            <span className="font-semibold text-slate-700 dark:text-slate-200">Himanshu</span>
+          </div>
+          <a
+            href="https://instagram.com/hmxerr"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-blue-600 hover:text-blue-700 transition-colors dark:text-[#FFEC1F] dark:hover:text-amber-300"
+          >
+            Instagram: @hmxerr
+          </a>
         </div>
       </div>
     </div>
@@ -2106,8 +2472,42 @@ export function ChatWorkspace({
 
   const activeDmStreak = activeRoom ? (streakByRoomId[activeRoom.id] ?? 0) : 0;
 
+  if (isCurrentUserSuspended) {
+    const suspensionReason = moderationMap[currentUser.id]?.reason;
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#f4f6f9] p-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="w-full max-w-md rounded-3xl border border-rose-200 bg-white p-7 text-center shadow-xl dark:border-rose-900/60 dark:bg-slate-900">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
+            <Ban className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <h1 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
+            Account Suspended
+          </h1>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+            Your ForUs account (@{currentUser.username}) has been suspended by moderation.
+          </p>
+          {suspensionReason && (
+            <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200">
+              <span className="font-semibold">Reason: </span>
+              {suspensionReason}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="mt-6 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[#f4f6f9] text-slate-900">
+    <MotionConfig reducedMotion={userSettings.reducedMotion ? 'always' : 'user'}>
+      <div className="flex h-dvh w-full overflow-hidden bg-[#f4f6f9] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside className="hidden w-[320px] xl:w-[344px] shrink-0 lg:block">{sidebarContent}</aside>
 
       <AnimatePresence>
@@ -2135,14 +2535,14 @@ export function ChatWorkspace({
         )}
       </AnimatePresence>
 
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
-        <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 z-20">
+      <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-900">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 z-20 dark:border-slate-800 dark:bg-slate-900/95">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open friends, groups and stories"
-              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden"
+              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <Menu className="h-4 w-4" aria-hidden="true" />
               {incomingRequests.length + totalUnreadOtherRooms > 0 && (
@@ -2156,7 +2556,7 @@ export function ChatWorkspace({
               <button
                 type="button"
                 onClick={() => setProfileUserId(activeRoom.otherUser!.id)}
-                className="flex items-center gap-2.5 min-w-0 rounded-xl py-1 pr-2 text-left hover:bg-slate-50 transition-colors"
+                className="flex items-center gap-2.5 min-w-0 rounded-xl py-1 pr-2 text-left hover:bg-slate-50 transition-colors dark:hover:bg-slate-800/60"
                 title="View profile"
               >
                 <Avatar
@@ -2169,10 +2569,10 @@ export function ChatWorkspace({
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1 min-w-0">
-                    <h1 className="truncate font-display text-base font-bold text-slate-900">
+                    <h1 className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
                       {activeRoom.name}
                     </h1>
-                    {isDeveloperUser(activeRoom.otherUser.username) && (
+                    {isUserVerified(activeRoom.otherUser, moderationMap) && (
                       <VerifiedBadge size="sm" />
                     )}
                     {activeDmStreak > 0 && (
@@ -2185,7 +2585,7 @@ export function ChatWorkspace({
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-xs text-slate-500">
+                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                     @{activeRoom.otherUser.username} ·{' '}
                     {onlineUserIds.has(activeRoom.otherUser.id)
                       ? 'Online'
@@ -2200,49 +2600,28 @@ export function ChatWorkspace({
                   setEditingGroup(activeGroup);
                   setGroupModalOpen(true);
                 }}
-                className="flex items-center gap-2.5 min-w-0 rounded-xl py-1 pr-2 text-left hover:bg-slate-50 transition-colors"
+                className="flex items-center gap-2.5 min-w-0 rounded-xl py-1 pr-2 text-left hover:bg-slate-50 transition-colors dark:hover:bg-slate-800/60"
                 title="Group info & members"
               >
                 <Avatar name={activeGroup.name} color={activeGroup.avatarColor} size="md" />
                 <div className="min-w-0">
-                  <h1 className="truncate font-display text-base font-bold text-slate-900">
+                  <h1 className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
                     {activeGroup.name}
                   </h1>
-                  <p className="truncate text-xs text-slate-500">
+                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                     {activeGroup.memberIds.length} members · Friends Group
                   </p>
                 </div>
               </button>
             ) : (
-              <h1 className="font-display text-base font-bold text-slate-900">ForVasu Studio</h1>
+              <h1 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                ForUs Studio
+              </h1>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <PWAInstallButton />
-
-            {activeRoom?.otherUser && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => handleStartCall('audio')}
-                  aria-label="Start audio call"
-                  title="Audio call"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
-                >
-                  <Phone className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStartCall('video')}
-                  aria-label="Start video call"
-                  title="Video call"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
-                >
-                  <Video className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </>
-            )}
 
             {hasActiveConversation && (
               <button
@@ -2256,8 +2635,8 @@ export function ChatWorkspace({
                 title="Search chat"
                 className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
                   chatSearchOpen
-                    ? 'border-slate-900 bg-slate-900 text-[#FFEC1F]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    ? 'border-slate-900 bg-slate-900 text-[#FFEC1F] dark:border-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                 }`}
               >
                 <Search className="h-4 w-4" aria-hidden="true" />
@@ -2266,15 +2645,19 @@ export function ChatWorkspace({
 
             <button
               type="button"
-              onClick={() => setSoundMuted((prev) => !prev)}
+              onClick={() => {
+                const nextSound = soundMuted;
+                setSoundMuted(!nextSound);
+                void updateUserSettings(currentUser.id, { soundEffects: nextSound });
+              }}
               aria-label={soundMuted ? 'Unmute notification sound' : 'Mute notification sound'}
               title={soundMuted ? 'Sound muted' : 'Sound on'}
-              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
             >
               {soundMuted ? (
                 <VolumeX className="h-4 w-4 text-slate-400" aria-hidden="true" />
               ) : (
-                <Volume2 className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                <Volume2 className="h-4 w-4 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
               )}
             </button>
 
@@ -2285,7 +2668,7 @@ export function ChatWorkspace({
                   onClick={() => setHeaderMenuOpen((prev) => !prev)}
                   aria-label="Conversation options"
                   aria-expanded={headerMenuOpen}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   <MoreVertical className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2297,10 +2680,10 @@ export function ChatWorkspace({
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.95, y: -4 }}
                       transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute right-0 top-11 z-30 w-60 origin-top-right rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+                      className="absolute right-0 top-11 z-30 w-60 origin-top-right rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
                     >
                       <div className="px-2 py-1.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 mb-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
                           <Palette className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Chat Theme</span>
                         </div>
@@ -2317,8 +2700,8 @@ export function ChatWorkspace({
                                 onClick={() => void handleSelectTheme(activeRoomId, key)}
                                 className={`h-7 w-7 rounded-lg border transition-transform hover:scale-105 ${
                                   selected
-                                    ? 'ring-2 ring-blue-600 ring-offset-1 border-blue-600'
-                                    : 'border-slate-300'
+                                    ? 'ring-2 ring-blue-600 ring-offset-1 border-blue-600 dark:ring-[#FFEC1F] dark:ring-offset-slate-900'
+                                    : 'border-slate-300 dark:border-slate-600'
                                 }`}
                                 style={{ backgroundColor: themeItem.swatch }}
                               />
@@ -2327,7 +2710,7 @@ export function ChatWorkspace({
                         </div>
                       </div>
 
-                      <div className="my-1.5 h-px bg-slate-100" />
+                      <div className="my-1.5 h-px bg-slate-100 dark:bg-slate-800" />
 
                       <button
                         type="button"
@@ -2335,19 +2718,31 @@ export function ChatWorkspace({
                           setHeaderMenuOpen(false);
                           void handleTogglePin(activeRoomId);
                         }}
-                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
                         {activePref?.pinned ? (
                           <>
-                            <PinOff className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <PinOff className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                             <span>Unpin Chat</span>
                           </>
                         ) : (
                           <>
-                            <Pin className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <Pin className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                             <span>Pin Chat to Top</span>
                           </>
                         )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          setMediaVaultOpen(true);
+                        }}
+                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                        <span>Shared Media &amp; Links</span>
                       </button>
 
                       <button
@@ -2360,9 +2755,9 @@ export function ChatWorkspace({
                             roomName: activeConversationName,
                           });
                         }}
-                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
-                        <Eraser className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                        <Eraser className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                         <span>Clear Chat History</span>
                       </button>
 
@@ -2372,9 +2767,9 @@ export function ChatWorkspace({
                           setHeaderMenuOpen(false);
                           setSavedModalOpen(true);
                         }}
-                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
-                        <Bookmark className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                        <Bookmark className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                         <span>Saved Messages ({savedMessages.length})</span>
                       </button>
 
@@ -2382,21 +2777,34 @@ export function ChatWorkspace({
                         type="button"
                         onClick={() => {
                           setHeaderMenuOpen(false);
-                          setSoundMuted((prev) => !prev);
+                          const nextSound = soundMuted;
+                          setSoundMuted(!nextSound);
+                          void updateUserSettings(currentUser.id, { soundEffects: nextSound });
                         }}
-                        className="flex sm:hidden w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        className="flex sm:hidden w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
                         {soundMuted ? (
-                          <VolumeX className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                          <VolumeX className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                         ) : (
-                          <Volume2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                          <Volume2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                         )}
                         <span>{soundMuted ? 'Unmute Sounds' : 'Mute Sounds'}</span>
                       </button>
 
                       {activeGroup && (
                         <>
-                          <div className="my-1.5 h-px bg-slate-100" />
+                          <div className="my-1.5 h-px bg-slate-100 dark:bg-slate-800" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeaderMenuOpen(false);
+                              setPollModalOpen(true);
+                            }}
+                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <BarChart3 className="h-3.5 w-3.5 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
+                            <span>Create Group Poll</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -2404,9 +2812,9 @@ export function ChatWorkspace({
                               setEditingGroup(activeGroup);
                               setGroupModalOpen(true);
                             }}
-                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                           >
-                            <Users className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <Users className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                             <span>Group Info &amp; Members</span>
                           </button>
                         </>
@@ -2414,16 +2822,16 @@ export function ChatWorkspace({
 
                       {activeRoom?.otherUser && (
                         <>
-                          <div className="my-1.5 h-px bg-slate-100" />
+                          <div className="my-1.5 h-px bg-slate-100 dark:bg-slate-800" />
                           <button
                             type="button"
                             onClick={() => {
                               setHeaderMenuOpen(false);
                               setProfileUserId(activeRoom.otherUser!.id);
                             }}
-                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                           >
-                            <User className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <User className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                             <span>View Profile</span>
                           </button>
                           <button
@@ -2435,9 +2843,9 @@ export function ChatWorkspace({
                                 user: activeRoom.otherUser!,
                               });
                             }}
-                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                           >
-                            <UserMinus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <UserMinus className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                             <span>Unfriend</span>
                           </button>
                           <button
@@ -2446,7 +2854,7 @@ export function ChatWorkspace({
                               setHeaderMenuOpen(false);
                               setConfirmAction({ type: 'block', user: activeRoom.otherUser! });
                             }}
-                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50"
+                            className="flex w-full min-h-[36px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                           >
                             <Ban className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Block User</span>
@@ -2468,7 +2876,7 @@ export function ChatWorkspace({
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="overflow-hidden border-b border-slate-200 bg-slate-50 px-4 py-2"
+              className="overflow-hidden border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-800 dark:bg-slate-950"
             >
               <div className="flex items-center gap-2">
                 <Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
@@ -2482,10 +2890,10 @@ export function ChatWorkspace({
                   }}
                   placeholder="Search messages in this conversation..."
                   aria-label="Search messages"
-                  className="min-h-[36px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                  className="min-h-[36px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
                 />
                 {chatSearchQuery.trim() && (
-                  <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                  <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                     {matchedMessageIds.length === 0
                       ? '0 matches'
                       : `${(chatSearchCursor % matchedMessageIds.length) + 1}/${matchedMessageIds.length}`}
@@ -2502,7 +2910,7 @@ export function ChatWorkspace({
                     )
                   }
                   aria-label="Previous match"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   <ChevronUp className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2515,7 +2923,7 @@ export function ChatWorkspace({
                     )
                   }
                   aria-label="Next match"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   <ChevronDown className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2526,7 +2934,7 @@ export function ChatWorkspace({
                     setChatSearchQuery('');
                   }}
                   aria-label="Close message search"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2538,14 +2946,14 @@ export function ChatWorkspace({
         {actionError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700"
+            className="flex items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300"
           >
             <span>{actionError}</span>
             <button
               type="button"
               onClick={() => setActionError(null)}
               aria-label="Dismiss error"
-              className="text-red-500 hover:text-red-800"
+              className="text-red-500 hover:text-red-800 dark:text-rose-400 dark:hover:text-rose-200"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -2554,13 +2962,13 @@ export function ChatWorkspace({
 
         {bootstrapLoading ? (
           <div className="flex-1 p-6 space-y-4">
-            <div className="h-12 w-2/3 rounded-lg bg-slate-100" />
-            <div className="h-12 w-1/2 rounded-lg bg-slate-100" />
-            <div className="h-12 w-3/4 rounded-lg bg-slate-100" />
+            <div className="h-12 w-2/3 rounded-lg bg-slate-100 dark:bg-slate-800" />
+            <div className="h-12 w-1/2 rounded-lg bg-slate-100 dark:bg-slate-800" />
+            <div className="h-12 w-3/4 rounded-lg bg-slate-100 dark:bg-slate-800" />
           </div>
         ) : bootstrapError ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-            <p className="text-sm font-medium text-slate-900">{bootstrapError}</p>
+            <p className="text-sm font-medium text-slate-900 dark:text-white">{bootstrapError}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}
@@ -2570,40 +2978,40 @@ export function ChatWorkspace({
             </button>
           </div>
         ) : !hasActiveConversation ? (
-          <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center bg-[#f7f8fa] chat-canvas-dots">
-            <div className="w-full max-w-md rounded-3xl border border-slate-200/90 bg-white p-8 shadow-[0_14px_40px_rgba(15,23,42,0.06)]">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-900 text-[#FFEC1F] shadow-sm">
+          <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center bg-[#f7f8fa] chat-canvas-dots dark:bg-slate-950">
+            <div className="w-full max-w-md rounded-3xl border border-slate-200/90 bg-white p-8 shadow-[0_14px_40px_rgba(15,23,42,0.06)] dark:border-slate-800 dark:bg-slate-900">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-900 text-[#FFEC1F] shadow-sm dark:bg-[#FFEC1F] dark:text-slate-950">
                 <MessageSquare className="h-7 w-7" aria-hidden="true" />
               </div>
-              <h2 className="mt-5 font-display text-xl font-bold text-slate-900">
+              <h2 className="mt-5 font-display text-xl font-bold text-slate-900 dark:text-white">
                 Start a conversation
               </h2>
-              <p className="mt-2 text-sm text-slate-500 leading-relaxed">
-                Search someone by username or share your handle to start sending snaps, 24h stories,
-                and encrypted calls.
+              <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                Search someone by username or share your handle to start sending snaps, voice notes,
+                and 24h stories.
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => setAddFriendOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
                 >
-                  <Search className="h-4 w-4 text-[#FFEC1F]" aria-hidden="true" />
+                  <Search className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                   <span>Find User by ID</span>
                 </button>
               <button
                 type="button"
                 onClick={() => void handleCopyUsername()}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 {copiedId ? (
                   <>
-                    <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                    <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     <span>Copied @{currentUser.username}</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                    <Copy className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                     <span>Share @{currentUser.username}</span>
                   </>
                 )}
@@ -2612,15 +3020,15 @@ export function ChatWorkspace({
             </div>
 
             {incomingRequests.length > 0 && (
-              <div className="mt-6 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              <div className="mt-6 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Pending Add Requests ({incomingRequests.length})
                 </h3>
                 <ul className="mt-3 space-y-2">
                   {incomingRequests.map((req) => (
                     <li
                       key={req.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-800/50"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Avatar
@@ -2630,10 +3038,10 @@ export function ChatWorkspace({
                           size="sm"
                         />
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-slate-900">
+                          <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                             {req.user.displayName}
                           </p>
-                          <p className="truncate font-mono text-xs text-slate-500">
+                          <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                             @{req.user.username}
                           </p>
                         </div>
@@ -2643,7 +3051,7 @@ export function ChatWorkspace({
                           type="button"
                           disabled={busyRequestId === req.id}
                           onClick={() => void handleAcceptRequest(req.id)}
-                          className="min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+                          className="min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
                         >
                           Accept
                         </button>
@@ -2652,7 +3060,7 @@ export function ChatWorkspace({
                           disabled={busyRequestId === req.id}
                           onClick={() => void handleDeclineOrCancelRequest(req.id)}
                           aria-label="Ignore request"
-                          className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
+                          className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                         >
                           <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -2665,11 +3073,11 @@ export function ChatWorkspace({
           </div>
         ) : (
           <>
-            <div className={`relative flex-1 overflow-hidden transition-colors ${activeTheme.bgClass}`}>
+            <div className={`relative flex-1 overflow-hidden transition-colors ${activeTheme.bgClass} shadow-inner`}>
               <div
                 ref={messageScrollRef}
                 onScroll={handleScrollMessages}
-                className="h-full overflow-y-auto px-4 py-5 lg:px-6"
+                className="h-full overflow-y-auto px-4 py-5 lg:px-6 chat-canvas-dots"
               >
                 {loadingRoomId === activeRoomId && activeMessages.length === 0 ? (
                   <div className="space-y-4">
@@ -2698,7 +3106,7 @@ export function ChatWorkspace({
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-1">
+                  <div className={userSettings.compactMode ? 'space-y-0.5' : 'space-y-1'}>
                     {activeMessages.map((msg, index) => {
                       const prev = index > 0 ? activeMessages[index - 1] : null;
                       const showDateDivider =
@@ -2717,6 +3125,14 @@ export function ChatWorkspace({
                       const isBookmarked = savedMessageIds.has(msg.id);
                       const isSearchMatch = matchedSet.has(msg.id);
                       const isFocusedMatch = focusedMatchId === msg.id;
+                      const canEdit =
+                        isOwn &&
+                        !msg.viewOnce &&
+                        !msg.pollId &&
+                        !msg.stickerId &&
+                        Boolean(msg.content) &&
+                        nowTick - msg.createdAt <= 15 * 60 * 1000;
+                      const isEditingThis = editingMessage?.id === msg.id;
 
                       return (
                         <motion.div
@@ -2739,17 +3155,21 @@ export function ChatWorkspace({
                           )}
 
                           <div
-                            className={`group relative flex items-end gap-2 px-2 py-1 transition-colors ${
+                            className={`group relative flex items-end gap-2 px-2 transition-colors ${
+                              userSettings.compactMode ? 'py-0.5' : 'py-1'
+                            } ${
                               isOwn ? 'justify-end' : 'justify-start'
-                            } ${activeTheme.hoverClass} ${isGrouped ? 'mt-0' : 'mt-3'} ${
+                            } ${activeTheme.hoverClass} ${
+                              isGrouped ? 'mt-0' : userSettings.compactMode ? 'mt-1.5' : 'mt-3'
+                            } ${
                               msg.pending ? 'opacity-65' : ''
                             } ${
                               isFocusedMatch
-                                ? activeTheme.isDark
+                                ? effectiveThemeIsDark
                                   ? 'ring-2 ring-amber-400 bg-amber-500/20'
                                   : 'ring-2 ring-amber-400 bg-amber-50'
                                 : isSearchMatch
-                                  ? activeTheme.isDark
+                                  ? effectiveThemeIsDark
                                     ? 'bg-amber-500/10'
                                     : 'bg-amber-50/60'
                                   : ''
@@ -2788,7 +3208,7 @@ export function ChatWorkspace({
                                     aria-label="React to message"
                                     title="React"
                                     className={`flex h-8 w-8 items-center justify-center rounded-md ${
-                                      activeTheme.isDark
+                                      effectiveThemeIsDark
                                         ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                         : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                     }`}
@@ -2803,7 +3223,7 @@ export function ChatWorkspace({
                                         animate={{ opacity: 1, scale: 1, y: 0 }}
                                         exit={{ opacity: 0, scale: 0.9, y: -4 }}
                                         transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                                        className="absolute left-0 top-9 z-20 flex origin-top-left items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+                                        className="absolute left-0 top-9 z-20 flex origin-top-left items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
                                       >
                                         {REACTION_EMOJIS.map((emoji) => (
                                           <motion.button
@@ -2812,7 +3232,7 @@ export function ChatWorkspace({
                                             whileTap={{ scale: 0.85 }}
                                             whileHover={{ scale: 1.15 }}
                                             onClick={() => handleToggleReaction(msg.id, emoji)}
-                                            className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 transition-colors"
+                                            className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                                           >
                                             {emoji}
                                           </motion.button>
@@ -2828,13 +3248,45 @@ export function ChatWorkspace({
                                   aria-label="Reply to message"
                                   title="Reply"
                                   className={`flex h-8 w-8 items-center justify-center rounded-md ${
-                                    activeTheme.isDark
+                                    effectiveThemeIsDark
                                       ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                       : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                   }`}
                                 >
                                   <Reply className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
+
+                                {!msg.viewOnce && !msg.pollId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setForwardingMessage(msg)}
+                                    aria-label="Forward message"
+                                    title="Forward"
+                                    className={`flex h-8 w-8 items-center justify-center rounded-md ${
+                                      effectiveThemeIsDark
+                                        ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                                        : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditMessage(msg)}
+                                    aria-label="Edit message"
+                                    title="Edit"
+                                    className={`flex h-8 w-8 items-center justify-center rounded-md ${
+                                      effectiveThemeIsDark
+                                        ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                                        : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
 
                                 {!msg.viewOnce && (
                                   <button
@@ -2845,7 +3297,7 @@ export function ChatWorkspace({
                                     className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
                                       isBookmarked
                                         ? 'text-amber-500 hover:bg-amber-500/15'
-                                        : activeTheme.isDark
+                                        : effectiveThemeIsDark
                                           ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                           : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                     }`}
@@ -2870,27 +3322,64 @@ export function ChatWorkspace({
                             )}
 
                             <div
-                              className={`relative rounded-[20px] px-4 py-2.5 max-w-[82%] sm:max-w-md ${
+                              className={`relative rounded-[20px] max-w-[82%] sm:max-w-md ${
+                                userSettings.compactMode ? 'px-3.5 py-1.5' : 'px-4 py-2.5'
+                              } ${
                                 isOwn
-                                  ? 'bg-blue-600 text-white rounded-br-[6px] shadow-[0_2px_10px_rgba(37,99,235,0.22)]'
-                                  : activeTheme.isDark
-                                    ? 'bg-slate-800 text-slate-100 rounded-bl-[6px] border border-slate-700'
-                                    : 'bg-white text-slate-900 rounded-bl-[6px] border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)]'
+                                  ? userSettings.highContrastBubbles
+                                    ? 'bg-slate-950 text-white border-2 border-slate-800 rounded-br-[6px] shadow-md'
+                                    : 'bg-blue-600 text-white rounded-br-[6px] shadow-[0_2px_10px_rgba(37,99,235,0.22)]'
+                                  : effectiveThemeIsDark
+                                    ? userSettings.highContrastBubbles
+                                      ? 'bg-slate-900 text-white rounded-bl-[6px] border-2 border-slate-500'
+                                      : 'bg-slate-800 text-slate-100 rounded-bl-[6px] border border-slate-700'
+                                    : userSettings.highContrastBubbles
+                                      ? 'bg-white text-slate-950 rounded-bl-[6px] border-2 border-slate-900 shadow-sm'
+                                      : 'bg-white text-slate-900 rounded-bl-[6px] border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)]'
                               }`}
                             >
                               {!isGrouped && !isOwn && (
                                 <div className="mb-1 flex flex-wrap items-center gap-1.5">
                                   <span
                                     className={`text-xs font-bold ${
-                                      activeTheme.isDark ? 'text-blue-400' : 'text-blue-700'
+                                      effectiveThemeIsDark ? 'text-blue-400' : 'text-blue-700'
                                     }`}
                                   >
                                     {msg.senderDisplayName}
                                   </span>
-                                  {isDeveloperUser(msg.senderName) && <VerifiedBadge size="sm" />}
+                                  {isUserVerified(
+                                    { id: msg.senderId, username: msg.senderName },
+                                    moderationMap,
+                                  ) && <VerifiedBadge size="sm" />}
                                   <span className={`font-mono text-[11px] ${activeTheme.mutedClass}`}>
                                     @{msg.senderName}
                                   </span>
+                                </div>
+                              )}
+
+                              {msg.forwarded && (
+                                <div
+                                  className={`mb-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${
+                                    isOwn ? 'text-blue-100' : activeTheme.mutedClass
+                                  }`}
+                                >
+                                  <Forward className="h-3 w-3" aria-hidden="true" />
+                                  <span>Forwarded</span>
+                                </div>
+                              )}
+
+                              {msg.storyReply && (
+                                <div
+                                  className={`mb-1.5 rounded-xl px-2.5 py-1.5 text-xs ${
+                                    isOwn ? 'bg-white/15 text-white/95' : activeTheme.replyClass
+                                  }`}
+                                >
+                                  <span className="font-semibold">Replied to story</span>
+                                  {msg.storyReply.caption && (
+                                    <span className="block truncate opacity-85">
+                                      {msg.storyReply.caption}
+                                    </span>
+                                  )}
                                 </div>
                               )}
 
@@ -2942,12 +3431,67 @@ export function ChatWorkspace({
                                     </button>
                                   )}
                                 </div>
+                              ) : isEditingThis ? (
+                                <div className="space-y-2 min-w-[210px]">
+                                  <textarea
+                                    rows={2}
+                                    autoFocus
+                                    maxLength={2000}
+                                    value={editingDraft}
+                                    onChange={(e) => setEditingDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        void handleSaveEditedMessage();
+                                      } else if (e.key === 'Escape') {
+                                        setEditingMessage(null);
+                                        setEditingDraft('');
+                                      }
+                                    }}
+                                    className="w-full rounded-xl border border-white/30 bg-white/15 px-2.5 py-1.5 text-sm text-white placeholder:text-white/60 focus:outline-none"
+                                  />
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={savingEdit}
+                                      onClick={() => {
+                                        setEditingMessage(null);
+                                        setEditingDraft('');
+                                      }}
+                                      className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingEdit || !editingDraft.trim()}
+                                      onClick={() => void handleSaveEditedMessage()}
+                                      className="rounded-lg bg-[#FFEC1F] px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                                    >
+                                      {savingEdit ? 'Saving...' : 'Save'}
+                                    </button>
+                                  </div>
+                                </div>
                               ) : (
                                 <>
-                                  {msg.content && (
-                                    <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed select-text">
-                                      {msg.content}
-                                    </p>
+                                  {msg.stickerId && <StickerCard stickerId={msg.stickerId} />}
+
+                                  {msg.pollId && (
+                                    <GroupPollCard
+                                      poll={groupPollsById[msg.pollId]}
+                                      myUid={currentUser.id}
+                                      isOwn={isOwn}
+                                      onVote={(pollId, idx) => void handleVotePoll(pollId, idx)}
+                                    />
+                                  )}
+
+                                  {msg.content && !msg.pollId && (
+                                    <>
+                                      <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed select-text">
+                                        {msg.content}
+                                      </p>
+                                      <LinkPreviewList text={msg.content} isOwn={isOwn} />
+                                    </>
                                   )}
 
                                   {msg.imageUrl &&
@@ -2976,19 +3520,11 @@ export function ChatWorkspace({
                                   {msg.audioUrl &&
                                     (msg.audioUrl.startsWith('/api/uploads/') ||
                                       msg.audioUrl.startsWith('data:audio/')) && (
-                                      <div className={`mt-1.5 flex items-center gap-2.5 rounded-xl px-3 py-2 max-w-xs ${isOwn ? 'bg-white/10 border border-white/20 text-white' : 'bg-slate-50 border border-slate-200 text-slate-900'}`}>
-                                        <audio
-                                          controls
-                                          preload="metadata"
-                                          src={msg.audioUrl}
-                                          className="h-8 w-full"
-                                        />
-                                        {msg.audioDurationMs && (
-                                          <span className="shrink-0 font-mono text-[11px] opacity-80 tabular-nums">
-                                            {formatDuration(msg.audioDurationMs)}
-                                          </span>
-                                        )}
-                                      </div>
+                                      <VoiceNotePlayer
+                                        src={msg.audioUrl}
+                                        durationMs={msg.audioDurationMs}
+                                        variant={isOwn ? 'own' : 'peer'}
+                                      />
                                     )}
                                 </>
                               )}
@@ -3005,8 +3541,8 @@ export function ChatWorkspace({
                                         onClick={() => handleToggleReaction(msg.id, r.emoji)}
                                         className={`inline-flex min-h-[26px] items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-medium transition-colors ${
                                           reactedByMe
-                                            ? 'border-blue-300 bg-blue-50 text-blue-700'
-                                            : 'border-slate-200 bg-white text-slate-700'
+                                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
+                                            : activeTheme.reactionDefaultClass
                                         }`}
                                       >
                                         <span>{r.emoji}</span>
@@ -3020,6 +3556,7 @@ export function ChatWorkspace({
                               )}
 
                               <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isOwn ? 'text-blue-100' : activeTheme.mutedClass}`}>
+                                {msg.editedAt && <span className="italic opacity-80">edited</span>}
                                 <span className="font-mono tabular-nums">{formatMessageTime(msg.createdAt)}</span>
                                 {msg.expiresAt && (
                                   <span title="Disappears after 24h" className="inline-flex items-center gap-0.5">
@@ -3062,7 +3599,7 @@ export function ChatWorkspace({
                                     aria-label="React to message"
                                     title="React"
                                     className={`flex h-8 w-8 items-center justify-center rounded-md ${
-                                      activeTheme.isDark
+                                      effectiveThemeIsDark
                                         ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                         : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                     }`}
@@ -3077,7 +3614,7 @@ export function ChatWorkspace({
                                         animate={{ opacity: 1, scale: 1, y: 0 }}
                                         exit={{ opacity: 0, scale: 0.9, y: -4 }}
                                         transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                                        className="absolute right-0 top-9 z-20 flex origin-top-right items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+                                        className="absolute right-0 top-9 z-20 flex origin-top-right items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
                                       >
                                         {REACTION_EMOJIS.map((emoji) => (
                                           <motion.button
@@ -3086,7 +3623,7 @@ export function ChatWorkspace({
                                             whileTap={{ scale: 0.85 }}
                                             whileHover={{ scale: 1.15 }}
                                             onClick={() => handleToggleReaction(msg.id, emoji)}
-                                            className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 transition-colors"
+                                            className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                                           >
                                             {emoji}
                                           </motion.button>
@@ -3102,13 +3639,29 @@ export function ChatWorkspace({
                                   aria-label="Reply to message"
                                   title="Reply"
                                   className={`flex h-8 w-8 items-center justify-center rounded-md ${
-                                    activeTheme.isDark
+                                    effectiveThemeIsDark
                                       ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                       : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                   }`}
                                 >
                                   <Reply className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
+
+                                {!msg.viewOnce && !msg.pollId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setForwardingMessage(msg)}
+                                    aria-label="Forward message"
+                                    title="Forward"
+                                    className={`flex h-8 w-8 items-center justify-center rounded-md ${
+                                      effectiveThemeIsDark
+                                        ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                                        : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
 
                                 {!msg.viewOnce && (
                                   <button
@@ -3119,7 +3672,7 @@ export function ChatWorkspace({
                                     className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
                                       isBookmarked
                                         ? 'text-amber-500 hover:bg-amber-500/15'
-                                        : activeTheme.isDark
+                                        : effectiveThemeIsDark
                                           ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                                           : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700'
                                     }`}
@@ -3150,7 +3703,7 @@ export function ChatWorkspace({
                     whileTap={{ scale: 0.96 }}
                     transition={{ duration: 0.16 }}
                     onClick={() => scrollToBottom('smooth')}
-                    className="absolute right-6 bottom-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+                    className="absolute right-6 bottom-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Jump to latest</span>
@@ -3159,17 +3712,17 @@ export function ChatWorkspace({
               </AnimatePresence>
             </div>
 
-            <div className="shrink-0 border-t border-slate-200/80 bg-white/95 backdrop-blur-md px-3.5 pt-2.5 pb-3.5 sm:px-5 lg:px-6">
+            <div className="relative shrink-0 border-t border-slate-200/80 bg-white/95 backdrop-blur-md px-3.5 pt-2.5 pb-3.5 sm:px-5 lg:px-6 dark:border-slate-800 dark:bg-slate-900/95">
               <div className="mb-2 flex items-center justify-between gap-2 min-h-[22px]">
-                <div className="text-xs text-slate-500 flex items-center gap-2">
+                <div className="text-xs text-slate-500 flex items-center gap-2 dark:text-slate-400">
                   {activeTypers.length > 0 && (
                     <>
-                      <span className="font-semibold text-blue-600">{activeTypers[0]} is typing</span>
+                      <span className="font-semibold text-blue-600 dark:text-[#FFEC1F]">{activeTypers[0]} is typing</span>
                       <div className="flex items-center gap-0.5">
-                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0 }} className="h-2.5 w-1 rounded-full bg-blue-600 inline-block" />
-                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.15 }} className="h-2.5 w-1 rounded-full bg-blue-600 inline-block" />
-                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.3 }} className="h-2.5 w-1 rounded-full bg-blue-600 inline-block" />
-                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.45 }} className="h-2.5 w-1 rounded-full bg-blue-600 inline-block" />
+                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0 }} className="h-2.5 w-1 rounded-full bg-blue-600 dark:bg-[#FFEC1F] inline-block" />
+                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.15 }} className="h-2.5 w-1 rounded-full bg-blue-600 dark:bg-[#FFEC1F] inline-block" />
+                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.3 }} className="h-2.5 w-1 rounded-full bg-blue-600 dark:bg-[#FFEC1F] inline-block" />
+                        <motion.span animate={{ scaleY: [1, 2.2, 1] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.45 }} className="h-2.5 w-1 rounded-full bg-blue-600 dark:bg-[#FFEC1F] inline-block" />
                       </div>
                     </>
                   )}
@@ -3184,7 +3737,7 @@ export function ChatWorkspace({
                       className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         viewOnceMode
                           ? 'border-amber-300 bg-[#FFEC1F] text-slate-950 shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                       }`}
                     >
                       <Flame
@@ -3200,8 +3753,8 @@ export function ChatWorkspace({
                     title="Auto-delete after 24 hours"
                     className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                       disappear24hMode
-                        ? 'border-blue-300 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                     }`}
                   >
                     <Timer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3217,13 +3770,13 @@ export function ChatWorkspace({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 4 }}
                     transition={{ duration: 0.15 }}
-                    className="mb-2 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2"
+                    className="mb-2 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800/80"
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
                         Replying to {replyingTo.senderDisplayName}
                       </p>
-                      <p className="truncate text-xs text-slate-600">
+                      <p className="truncate text-xs text-slate-600 dark:text-slate-300">
                         {replyingTo.viewOnce
                           ? 'View-once snap'
                           : replyingTo.content ||
@@ -3231,14 +3784,16 @@ export function ChatWorkspace({
                               ? 'Photo'
                               : replyingTo.audioUrl
                                 ? 'Voice note'
-                                : 'Message')}
+                                : replyingTo.stickerId
+                                  ? 'Sticker'
+                                  : 'Message')}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setReplyingTo(null)}
                       aria-label="Cancel reply"
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -3253,28 +3808,37 @@ export function ChatWorkspace({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 4 }}
                     transition={{ duration: 0.15 }}
-                    className="mb-2 flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-2.5"
+                    className="mb-2 flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/80"
                   >
                     <img
                       src={selectedImageDataUrl}
                       alt={selectedImageName || 'Selected image preview'}
-                      className="h-14 w-14 rounded-xl border border-slate-200 object-cover shrink-0"
+                      className="h-14 w-14 rounded-xl border border-slate-200 object-cover shrink-0 dark:border-slate-700"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-slate-800">
+                      <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                         {selectedImageName || 'Image ready to send'}
                       </p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         {viewOnceMode
                           ? 'Will disappear right after being viewed once'
-                          : 'Add a caption or press Send'}
+                          : 'Add a caption, draw on photo, or press Send'}
                       </p>
                     </div>
                     <button
                       type="button"
+                      onClick={() => setPhotoEditorOpen(true)}
+                      title="Draw & caption photo"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Edit</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={clearSelectedImage}
                       aria-label="Remove image"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
                     >
                       <X className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -3282,12 +3846,30 @@ export function ChatWorkspace({
                 )}
               </AnimatePresence>
 
+              <AnimatePresence>
+                {stickerDrawerOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 6 }}
+                    transition={{ duration: 0.15 }}
+                    className="mb-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <StickerDrawer
+                      onSelectSticker={(stk) => void handleSendSticker(stk)}
+                      onClose={() => setStickerDrawerOpen(false)}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               {isRecording ? (
-                <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-2.5 dark:border-rose-900 dark:bg-rose-950/50">
                   <div className="flex items-center gap-2.5">
                     <span className="h-2.5 w-2.5 rounded-full bg-red-600" aria-hidden="true" />
-                    <span className="text-xs font-semibold text-red-900">Recording voice note</span>
-                    <span className="font-mono text-xs font-semibold text-red-700 tabular-nums">
+                    <span className="text-xs font-semibold text-red-900 dark:text-rose-200">Recording voice note</span>
+                    <span className="font-mono text-xs font-semibold text-red-700 tabular-nums dark:text-rose-300">
                       {formatDuration(recordingMs)}
                     </span>
                   </div>
@@ -3295,7 +3877,7 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       onClick={() => stopRecordingCleanup(true)}
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-rose-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Cancel</span>
@@ -3303,9 +3885,9 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       onClick={() => stopRecordingCleanup(false)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
                     >
-                      <Square className="h-3 w-3 fill-current text-[#FFEC1F]" aria-hidden="true" />
+                      <Square className="h-3 w-3 fill-current text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                       <span>Send Note</span>
                     </button>
                   </div>
@@ -3313,7 +3895,7 @@ export function ChatWorkspace({
               ) : (
                 <form
                   onSubmit={handleComposerSubmit}
-                  className="flex items-end gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/60 p-1.5 shadow-[0_2px_12px_rgba(15,23,42,0.03)] transition-all focus-within:border-slate-900 focus-within:bg-white focus-within:ring-2 focus-within:ring-slate-900/10"
+                  className="flex items-end gap-1 rounded-2xl border border-slate-200 bg-slate-50/60 p-1.5 shadow-[0_2px_12px_rgba(15,23,42,0.03)] transition-all focus-within:border-slate-900 focus-within:bg-white focus-within:ring-2 focus-within:ring-slate-900/10 dark:border-slate-700 dark:bg-slate-800/70 dark:focus-within:border-[#FFEC1F] dark:focus-within:bg-slate-800 dark:focus-within:ring-[#FFEC1F]/15"
                 >
                   <input
                     ref={fileInputRef}
@@ -3328,7 +3910,7 @@ export function ChatWorkspace({
                     onClick={() => fileInputRef.current?.click()}
                     aria-label="Attach image"
                     title="Send image"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 transition-colors"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 transition-colors dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
                   >
                     <ImagePlus className="h-5 w-5" aria-hidden="true" />
                   </button>
@@ -3338,10 +3920,39 @@ export function ChatWorkspace({
                     onClick={() => void startVoiceRecording()}
                     aria-label="Record voice note"
                     title="Record voice note"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 transition-colors"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 transition-colors dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
                   >
                     <Mic className="h-5 w-5" aria-hidden="true" />
                   </button>
+                  <button
+                    type="button"
+                    disabled={!hasActiveConversation || uploadingMedia}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStickerDrawerOpen((prev) => !prev);
+                    }}
+                    aria-label="Send sticker"
+                    title="Stickers"
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:cursor-not-allowed disabled:opacity-45 transition-colors ${
+                      stickerDrawerOpen
+                        ? 'bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                        : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white'
+                    }`}
+                  >
+                    <Smile className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  {activeGroup && (
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => setPollModalOpen(true)}
+                      aria-label="Create group poll"
+                      title="Create poll"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 transition-colors dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
+                    >
+                      <BarChart3 className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  )}
                   <textarea
                     rows={1}
                     maxLength={2000}
@@ -3356,7 +3967,7 @@ export function ChatWorkspace({
                         : `Chat with ${activeConversationName}`
                     }
                     aria-label="Message input"
-                    className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                    className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-400"
                   />
                   <div className="flex items-center gap-2 shrink-0">
                     {draft.length > 1500 && (
@@ -3372,9 +3983,9 @@ export function ChatWorkspace({
                         (!draft.trim() && !selectedImageDataUrl)
                       }
                       aria-label="Send message"
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
                     >
-                      <Send className="h-3.5 w-3.5 text-[#FFEC1F]" aria-hidden="true" />
+                      <Send className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                       <span>{uploadingMedia ? 'Sending...' : 'Send'}</span>
                     </button>
                   </div>
@@ -3392,6 +4003,7 @@ export function ChatWorkspace({
         incomingRequests={incomingRequests}
         outgoingRequests={outgoingRequests}
         blockedUsers={blockedUsers}
+        moderationMap={moderationMap}
         onClose={() => setAddFriendOpen(false)}
         onAcceptRequest={handleAcceptRequest}
         onOpenChat={(roomId) => {
@@ -3412,6 +4024,7 @@ export function ChatWorkspace({
         blockedUsers={blockedUsers}
         onlineUserIds={onlineUserIds}
         myFriendRoomByUserId={myFriendRoomByUserId}
+        moderationMap={moderationMap}
         onClose={() => setProfileUserId(null)}
         onSelectProfile={(userId) => setProfileUserId(userId)}
         onOpenChat={(roomId) => {
@@ -3429,6 +4042,35 @@ export function ChatWorkspace({
             setActiveRoomId(acceptedRoom.id);
             setSidebarOpen(false);
           }
+        }}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+      />
+
+      <SettingsModal
+        open={settingsModalOpen}
+        currentUser={currentUser}
+        blockedUsers={blockedUsers}
+        friends={myFriendsList}
+        settings={userSettings}
+        savedCount={savedMessages.length}
+        moderationMap={moderationMap}
+        onClose={() => setSettingsModalOpen(false)}
+        onUserUpdated={onUserUpdated}
+        onUnblocked={(targetUserId) => {
+          setBlockedUsers((prev) => prev.filter((u) => u.id !== targetUserId));
+        }}
+        onOpenSaved={() => {
+          setSettingsModalOpen(false);
+          setSavedModalOpen(true);
+        }}
+        onLockAppNow={onLockAppNow}
+        onOpenChangelog={() => {
+          setSettingsModalOpen(false);
+          handleOpenChangelog();
+        }}
+        onRequestSignOut={() => {
+          setSettingsModalOpen(false);
+          setShowLogoutConfirm(true);
         }}
       />
 
@@ -3460,24 +4102,71 @@ export function ChatWorkspace({
         onOpenImage={(imageUrl) => setLightboxImageUrl(imageUrl)}
       />
 
-      <CallModal
-        currentUser={currentUser}
-        liveCall={liveCall}
-        outgoingRequest={outgoingCallRequest}
-        peerUser={callPeerUser}
-        soundMuted={soundMuted}
-        onDismiss={() => {
-          if (liveCall) {
-            setDismissedCallIds((prev) => new Set(prev).add(liveCall.id));
-          }
-          setOutgoingCallRequest(null);
-        }}
-      />
+      {forwardingMessage && (
+        <ForwardModal
+          message={forwardingMessage}
+          rooms={rooms}
+          groups={groups}
+          onForwardToRoom={handleForwardToRoom}
+          onForwardToGroup={handleForwardToGroup}
+          onClose={() => setForwardingMessage(null)}
+        />
+      )}
+
+      {pollModalOpen && activeGroup && (
+        <GroupPollModal
+          group={activeGroup}
+          myUid={currentUser.id}
+          onClose={() => setPollModalOpen(false)}
+        />
+      )}
+
+      {mediaVaultOpen && hasActiveConversation && (
+        <MediaVaultModal
+          chatTitle={activeConversationName}
+          messages={activeMessages}
+          onOpenImage={(url) => setLightboxImageUrl(url)}
+          onClose={() => setMediaVaultOpen(false)}
+        />
+      )}
+
+      {photoEditorOpen && selectedImageDataUrl && (
+        <PhotoEditorModal
+          imageUrl={selectedImageDataUrl}
+          onSave={(editedUrl) => {
+            setSelectedImageDataUrl(editedUrl);
+            setPhotoEditorOpen(false);
+          }}
+          onClose={() => setPhotoEditorOpen(false)}
+        />
+      )}
+
+      {streakModalOpen && (
+        <StreakLeaderboardModal
+          entries={streakLeaderboardEntries}
+          onSelectRoom={(rid) => {
+            setActiveRoomId(rid);
+            setSidebarOpen(false);
+          }}
+          onClose={() => setStreakModalOpen(false)}
+        />
+      )}
+
+      {changelogModalOpen && (
+        <ChangelogModal
+          changelogs={changelogs}
+          onClose={() => setChangelogModalOpen(false)}
+        />
+      )}
 
       {isCurrentUserDev && (
         <AdminModal
           open={adminModalOpen}
           currentUser={currentUser}
+          moderationMap={moderationMap}
+          onModerationUpdated={(record) => {
+            setModerationMap((prev) => ({ ...prev, [record.uid]: record }));
+          }}
           onClose={() => setAdminModalOpen(false)}
           onOpenChat={(roomId) => {
             setActiveRoomId(roomId);
@@ -3505,24 +4194,24 @@ export function ChatWorkspace({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-              className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+              className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 dark:bg-rose-950/60 dark:text-rose-400">
                   <LogOut className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
-                  <h2 id="logout-confirm-title" className="text-base font-semibold text-slate-900">
+                  <h2 id="logout-confirm-title" className="text-base font-semibold text-slate-900 dark:text-white">
                     Are you sure you want to log out?
                   </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    ForVasu
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    ForUs
                   </p>
                 </div>
               </div>
 
-              <p className="mt-3.5 text-sm text-slate-600 leading-relaxed">
+              <p className="mt-3.5 text-sm text-slate-600 leading-relaxed dark:text-slate-300">
                 Your active session will be signed out. You will need to sign in again to continue chatting.
               </p>
 
@@ -3530,7 +4219,7 @@ export function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowLogoutConfirm(false)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Cancel
                 </button>
@@ -3568,17 +4257,17 @@ export function ChatWorkspace({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-              className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+              className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
-              <h2 id="confirm-friend-action-title" className="text-base font-semibold text-slate-900">
+              <h2 id="confirm-friend-action-title" className="text-base font-semibold text-slate-900 dark:text-white">
                 {confirmAction.type === 'clear_chat'
                   ? `Clear chat with ${confirmAction.roomName || 'this chat'}?`
                   : confirmAction.type === 'block'
                     ? `Block ${confirmAction.user?.displayName}?`
                     : `Unfriend ${confirmAction.user?.displayName}?`}
               </h2>
-              <p className="mt-2 text-sm text-slate-600">
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
                 {confirmAction.type === 'clear_chat'
                   ? 'This hides all earlier messages for you only. New messages will continue to appear normally.'
                   : confirmAction.type === 'block'
@@ -3590,7 +4279,7 @@ export function ChatWorkspace({
                   type="button"
                   disabled={processingFriendAction}
                   onClick={() => setConfirmAction(null)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Cancel
                 </button>
@@ -3725,6 +4414,7 @@ export function ChatWorkspace({
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+      </div>
+    </MotionConfig>
   );
 }

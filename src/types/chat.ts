@@ -1,3 +1,6 @@
+export type NotificationTone = 'classic' | 'chime' | 'pop' | 'soft';
+export type ThemeMode = 'light' | 'dark';
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -12,6 +15,7 @@ export interface PublicUser {
   followingCount?: number;
   isVerified?: boolean;
   isAdmin?: boolean;
+  suspended?: boolean;
   online?: boolean;
   lastSeenAt?: number | null;
   createdAt: number;
@@ -23,6 +27,8 @@ export interface ChatPref {
   roomId: string;
   pinned: boolean;
   theme: ChatTheme;
+  wallpaperUrl?: string | null;
+  mutedUntilMs?: number;
   clearedAtMs: number;
   lastSeenAtMs: number;
   updatedAt: number;
@@ -47,6 +53,7 @@ export interface StoryItem {
   viewerIds: string[];
   imageUrl: string;
   caption: string;
+  closeFriendsOnly?: boolean;
   createdAtMs: number;
   expiresAtMs: number;
 }
@@ -56,26 +63,13 @@ export interface StoryViewItem {
   viewedAt: number;
 }
 
-export interface SdpPayload {
-  type: 'offer' | 'answer';
-  sdp: string;
-}
-
-export type CallKind = 'audio' | 'video';
-export type CallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed';
-
-export interface CallSession {
+export interface StoryReactionItem {
   id: string;
-  roomId: string;
-  callerId: string;
-  calleeId: string;
-  participantIds: string[];
-  kind: CallKind;
-  status: CallStatus;
-  offer: SdpPayload;
-  answer?: SdpPayload | null;
-  createdAtMs: number;
-  updatedAt: number;
+  storyId: string;
+  authorId: string;
+  userId: string;
+  emoji: string;
+  updatedAtMs: number;
 }
 
 export interface GroupChat {
@@ -89,6 +83,17 @@ export interface GroupChat {
   typingUntilMs: number;
   lastMessageAtMs: number;
   createdAt: number;
+}
+
+export interface GroupPoll {
+  id: string;
+  groupId: string;
+  creatorId: string;
+  memberIds: string[];
+  question: string;
+  options: string[];
+  votesByUser: Record<string, number>;
+  createdAtMs: number;
 }
 
 export interface Room {
@@ -164,6 +169,11 @@ export interface ReplySnippet {
   hasAudio?: boolean;
 }
 
+export interface StoryReplyRef {
+  storyId: string;
+  caption?: string;
+}
+
 export interface ChatMessage {
   id: string;
   roomId: string;
@@ -187,6 +197,11 @@ export interface ChatMessage {
   expiresAt?: number | null;
   deliveredAt?: number | null;
   seenAt?: number | null;
+  editedAt?: number | null;
+  stickerId?: string | null;
+  forwarded?: boolean;
+  pollId?: string | null;
+  storyReply?: StoryReplyRef | null;
   reactions?: MessageReaction[];
   reactionsA?: string[];
   reactionsB?: string[];
@@ -195,4 +210,59 @@ export interface ChatMessage {
   pending?: boolean;
   failed?: boolean;
   clientMessageId?: string;
+}
+
+export interface UserSettings {
+  showActivityStatus: boolean;
+  sendReadReceipts: boolean;
+  showTypingIndicator: boolean;
+  allowFriendRequests: boolean;
+  defaultDisappear24h: boolean;
+  enterToSend: boolean;
+  soundEffects: boolean;
+  compactMode: boolean;
+  highContrastBubbles: boolean;
+  reducedMotion: boolean;
+  hideMessagePreview: boolean;
+  themeMode: ThemeMode;
+  notificationTone: NotificationTone;
+  appLockEnabled: boolean;
+  appLockPinHash: string | null;
+  closeFriendIds: string[];
+  lastSeenChangelogMs: number;
+}
+
+export interface UserModerationRecord {
+  uid: string;
+  suspended: boolean;
+  verifiedOverride: boolean;
+  reason: string;
+  updatedAtMs: number;
+}
+
+export interface ChangelogItem {
+  id: string;
+  version: string;
+  title: string;
+  summary: string;
+  authorUsername: string;
+  createdAtMs: number;
+}
+
+export type FeedbackCategory = 'bug' | 'feature' | 'ui' | 'privacy' | 'general';
+export type FeedbackStatus = 'open' | 'reviewed' | 'resolved';
+
+export interface FeedbackItem {
+  id: string;
+  authorId: string;
+  authorUsername: string;
+  authorDisplayName: string;
+  authorAvatarColor: string;
+  category: FeedbackCategory;
+  rating: number;
+  message: string;
+  deviceInfo?: string | null;
+  status: FeedbackStatus;
+  developerNote?: string | null;
+  createdAtMs: number;
 }

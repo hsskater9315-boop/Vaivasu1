@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'ForVasu — Private Messaging',
-          short_name: 'ForVasu',
+          name: 'ForUs — Private Messaging',
+          short_name: 'ForUs',
           description: 'Private real-time messaging app with friend requests, photos, voice notes, and view-once snaps.',
           theme_color: '#ffffff',
           background_color: '#f4f6f9',

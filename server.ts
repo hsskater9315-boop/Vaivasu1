@@ -27,9 +27,24 @@ app.get('/api/download-zip', (_req, res) => {
 async function startServer() {
   if (!isProduction) {
     const vite = await createViteServer({
+      plugins: [
+        {
+          name: 'disable-hmr-client-ws',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+              return code.replace(
+                'const createWebSocketModuleRunnerTransport = (options) => {',
+                'const createWebSocketModuleRunnerTransport = () => ({ connect() {}, disconnect() {}, send() {} }); const _unusedCreateWsTransport = (options) => {',
+              );
+            }
+          },
+        },
+      ],
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });

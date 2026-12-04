@@ -10,9 +10,8 @@ import {
   EyeOff,
   Flame,
   MessageSquare,
-  Phone,
+  Mic,
   Timer,
-  Video,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { auth } from '../firebase';
@@ -153,26 +152,29 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
     ? 'Claim your handle'
     : mode === 'login'
       ? 'Welcome back'
-      : 'Join ForVasu';
+      : 'Join ForUs';
 
   const subheading = needsGoogleUsernameSetup
     ? 'Pick a unique username ID so friends can find and follow you.'
     : mode === 'login'
       ? 'Sign in to continue your streaks, stories, and live chats.'
-      : 'Create your handle in seconds — snaps, stories & real-time calls.';
+      : 'Create your handle in seconds — snaps, stories & voice notes.';
 
   return (
-    <div className="min-h-dvh bg-[#f4f6f9] text-slate-900 flex flex-col justify-between px-4 py-6 sm:px-8 lg:px-12">
+    <div className="min-h-dvh bg-[#f4f6f9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between px-4 py-6 sm:px-8 lg:px-12 transition-colors">
       {/* Top Bar */}
       <header className="mx-auto flex w-full max-w-6xl items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="relative flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900 text-[#FFEC1F] shadow-sm">
-            <MessageSquare className="h-5 w-5" aria-hidden="true" />
-            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#FFEC1F] ring-2 ring-[#f4f6f9]" />
+          <div className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+            <img
+              src="/icon.png"
+              alt="ForUs Logo"
+              className="h-full w-full object-cover"
+            />
           </div>
           <div>
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900">
-              ForVasu
+            <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+              ForUs
             </span>
           </div>
         </div>
@@ -184,47 +186,44 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
         <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12">
           {/* Desktop Product Showcase */}
           <section className="hidden lg:col-span-7 lg:block">
-            <h1 className="font-display text-4xl xl:text-5xl font-bold tracking-tight text-slate-900 leading-[1.1]">
+            <h1 className="font-display text-4xl xl:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.1]">
               Snaps, stories, and instant chats{' '}
               <span className="relative inline-block">
                 <span className="relative z-10">for real friends.</span>
                 <span
                   aria-hidden="true"
-                  className="absolute right-0 bottom-1 left-0 h-3 bg-[#FFEC1F]/80 -z-0 rounded-sm"
+                  className="absolute right-0 bottom-1 left-0 h-3 bg-[#FFEC1F]/80 dark:bg-[#FFEC1F]/30 -z-0 rounded-sm"
                 />
               </span>
             </h1>
-            <p className="mt-4 max-w-xl text-base text-slate-600 leading-relaxed">
+            <p className="mt-4 max-w-xl text-base text-slate-600 dark:text-slate-400 leading-relaxed">
               Send view-once snaps that burn after opening, share 24-hour status stories, build daily
-              chat streaks, and hop onto encrypted audio or video calls.
+              chat streaks, and drop instant voice notes.
             </p>
 
             {/* Realistic Tactile Chat Preview Stack */}
             <div className="mt-8 grid grid-cols-12 gap-4 max-w-xl">
               {/* Mini Story & Chat Preview Card */}
-              <div className="col-span-7 rounded-3xl border border-slate-200/90 bg-white p-4 shadow-[0_14px_40px_rgba(15,23,42,0.06)]">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="col-span-7 rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-[0_14px_40px_rgba(15,23,42,0.06)]">
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-xs font-bold text-[#FFEC1F]">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 dark:bg-slate-800 text-xs font-bold text-[#FFEC1F]">
                       HM
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-slate-900">Hmxerr</p>
-                      <p className="text-[11px] text-emerald-600 font-medium">Online · 14d streak</p>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">Hmxerr</p>
+                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Online · 14d streak</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 text-slate-400">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                    </span>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
                   </div>
                 </div>
 
                 <div className="mt-3.5 space-y-2.5">
-                  <div className="max-w-[85%] rounded-2xl rounded-bl-xs bg-slate-100 px-3.5 py-2 text-xs text-slate-800">
+                  <div className="max-w-[85%] rounded-2xl rounded-bl-xs bg-slate-100 dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-800 dark:text-slate-100">
                     Check out the new 24h stories &amp; voice notes!
                   </div>
                   <div className="ml-auto max-w-[85%] rounded-2xl rounded-br-xs bg-blue-600 px-3.5 py-2 text-xs text-white">
@@ -239,7 +238,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
 
               {/* Side Highlight Cards */}
               <div className="col-span-5 flex flex-col gap-4">
-                <div className="rounded-2xl border border-slate-200/90 bg-slate-900 p-4 text-white shadow-[0_14px_35px_rgba(15,23,42,0.12)]">
+                <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-900 p-4 text-white shadow-[0_14px_35px_rgba(15,23,42,0.12)]">
                   <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFEC1F] text-slate-950">
                     <Camera className="h-4 w-4" aria-hidden="true" />
                   </div>
@@ -249,16 +248,16 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_10px_28px_rgba(15,23,42,0.05)]">
+                <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-[0_10px_28px_rgba(15,23,42,0.05)]">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400">
                       <Timer className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
-                    <span className="font-display text-xs font-bold text-slate-900">
+                    <span className="font-display text-xs font-bold text-slate-900 dark:text-white">
                       Disappearing Chats
                     </span>
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 leading-relaxed">
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     Toggle 24-hour auto-destruct timers or burn-on-open view-once snaps anytime.
                   </p>
                 </div>
@@ -272,7 +271,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
               initial={{ opacity: 0, y: 14, scale: 0.985 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full rounded-3xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-[0_20px_50px_rgba(15,23,42,0.07)]"
+              className="w-full rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-[0_20px_50px_rgba(15,23,42,0.07)]"
             >
               <div>
                 <AnimatePresence mode="wait">
@@ -283,10 +282,10 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     exit={{ opacity: 0, y: -4 }}
                     transition={{ duration: 0.15 }}
                   >
-                    <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+                    <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                       {heading}
                     </h2>
-                    <p className="mt-1 text-xs sm:text-sm text-slate-500">{subheading}</p>
+                    <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">{subheading}</p>
                   </motion.div>
                 </AnimatePresence>
               </div>
@@ -299,7 +298,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -6, scale: 0.98 }}
                     transition={{ duration: 0.16 }}
-                    className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+                    className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300"
                   >
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>{error}</span>
@@ -312,7 +311,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                   <div
                     role="tablist"
                     aria-label="Account mode"
-                    className="grid grid-cols-2 rounded-2xl bg-slate-100 p-1"
+                    className="grid grid-cols-2 rounded-2xl bg-slate-100 dark:bg-slate-800 p-1"
                   >
                     <button
                       type="button"
@@ -321,8 +320,8 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       onClick={() => handleModeSwitch('login')}
                       className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all ${
                         mode === 'login'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       Log In
@@ -334,8 +333,8 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       onClick={() => handleModeSwitch('signup')}
                       className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all ${
                         mode === 'signup'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       Sign Up
@@ -347,9 +346,9 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       <div>
                         <label
                           htmlFor="auth-display-name"
-                          className="block text-xs font-semibold text-slate-700"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                         >
-                          Display Name <span className="font-normal text-slate-400">(optional)</span>
+                          Display Name <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
                         </label>
                         <input
                           id="auth-display-name"
@@ -359,7 +358,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                           value={displayName}
                           onChange={(e) => setDisplayName(e.target.value)}
                           placeholder="Your name"
-                          className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                          className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
                         />
                       </div>
                     )}
@@ -367,7 +366,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     <div>
                       <label
                         htmlFor="auth-username"
-                        className="block text-xs font-semibold text-slate-700"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                       >
                         Username ID
                       </label>
@@ -380,14 +379,14 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         placeholder="e.g. vasu_01"
-                        className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                        className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 font-mono text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor="auth-password"
-                        className="block text-xs font-semibold text-slate-700"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                       >
                         Password
                       </label>
@@ -401,13 +400,13 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           placeholder="Minimum 6 characters"
-                          className="block w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 pl-3.5 pr-11 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                          className="block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 pl-3.5 pr-11 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowPassword((prev) => !prev)}
                           aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 hover:text-slate-700"
+                          className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                         >
                           {showPassword ? (
                             <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -422,7 +421,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       type="submit"
                       disabled={submitting}
                       whileTap={{ scale: 0.985 }}
-                      className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                      className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <span>
                         {submitting
@@ -433,16 +432,16 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                             ? 'Log In'
                             : 'Create Account'}
                       </span>
-                      <ArrowRight className="h-4 w-4 text-[#FFEC1F]" aria-hidden="true" />
+                      <ArrowRight className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                     </motion.button>
                   </form>
 
                   <div className="my-5 flex items-center gap-3">
-                    <div className="h-px flex-1 bg-slate-200" />
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                       or
                     </span>
-                    <div className="h-px flex-1 bg-slate-200" />
+                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
                   </div>
 
                   <motion.button
@@ -450,7 +449,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     disabled={submitting}
                     whileTap={{ scale: 0.985 }}
                     onClick={() => void handleGoogleLogin()}
-                    className="flex w-full min-h-[46px] items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition-colors hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex w-full min-h-[46px] items-center justify-center gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 shadow-xs transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                       <path
@@ -478,7 +477,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                   <div>
                     <label
                       htmlFor="setup-display-name"
-                      className="block text-xs font-semibold text-slate-700"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       Display Name
                     </label>
@@ -490,14 +489,14 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
                       placeholder="Your name"
-                      className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                      className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="setup-username"
-                      className="block text-xs font-semibold text-slate-700"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       Username ID
                     </label>
@@ -509,7 +508,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder="e.g. vasu_01"
-                      className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                      className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 font-mono text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
                     />
                   </div>
 
@@ -517,16 +516,16 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     type="submit"
                     disabled={submitting}
                     whileTap={{ scale: 0.985 }}
-                    className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <span>{submitting ? 'Saving...' : 'Start Messaging'}</span>
-                    <ArrowRight className="h-4 w-4 text-[#FFEC1F]" aria-hidden="true" />
+                    <ArrowRight className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                   </motion.button>
 
                   <button
                     type="button"
                     onClick={() => void signOut(auth)}
-                    className="block w-full text-center text-xs font-medium text-slate-500 hover:text-slate-800"
+                    className="block w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white"
                   >
                     Use another account
                   </button>
@@ -538,11 +537,19 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
       </main>
 
       {/* Developer attribution footer */}
-      <footer className="mx-auto flex w-full max-w-6xl items-center justify-center gap-1.5 text-xs text-slate-500 font-medium">
-        <span>Developers:</span>
-        <span className="font-semibold text-slate-800">Himanshu</span>
-        <span>&amp;</span>
-        <span className="font-semibold text-slate-800">hmxerr</span>
+      <footer className="mx-auto flex w-full max-w-6xl flex-col sm:flex-row items-center justify-center gap-2 sm:gap-4 text-xs text-slate-500 dark:text-slate-400 font-medium py-2">
+        <div className="flex items-center gap-1.5">
+          <span>Developer:</span>
+          <span className="font-semibold text-slate-800 dark:text-slate-200">Himanshu</span>
+        </div>
+        <a
+          href="https://instagram.com/hmxerr"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+        >
+          <span>Follow on Instagram: @hmxerr</span>
+        </a>
       </footer>
     </div>
   );

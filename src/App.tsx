@@ -3,16 +3,21 @@ import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { MessageSquare, WifiOff } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { AppLockOverlay } from './components/AppLockOverlay';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { auth } from './firebase';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  DEFAULT_USER_SETTINGS,
   fetchPublicUser,
+  readCachedThemeMode,
+  readLocalSettings,
   subscribePublicUser,
+  subscribeUserSettings,
   updateMyPresence,
 } from './services/firestoreChat';
-import type { PublicUser } from './types/chat';
+import type { PublicUser, UserSettings } from './types/chat';
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -24,7 +29,53 @@ export default function App() {
     return null;
   });
   const [checkingSession, setCheckingSession] = useState(true);
+  const [userSettings, setUserSettings] = useState<UserSettings>(() => ({
+    ...DEFAULT_USER_SETTINGS,
+    themeMode: readCachedThemeMode(),
+  }));
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
+    try {
+      const cached = localStorage.getItem('forvasu_local_profile');
+      if (cached) {
+        const parsed = JSON.parse(cached) as PublicUser;
+        const local = readLocalSettings(parsed.id);
+        return Boolean(local.appLockEnabled && local.appLockPinHash);
+      }
+    } catch {}
+    return false;
+  });
   const isOnline = useOnlineStatus();
+
+  useEffect(() => {
+    const isDark = userSettings.themeMode === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+  }, [userSettings.themeMode]);
+
+  useEffect(() => {
+    if (!profile?.id) {
+      setIsAppLocked(false);
+      setUserSettings({
+        ...DEFAULT_USER_SETTINGS,
+        themeMode: readCachedThemeMode(),
+      });
+      return;
+    }
+
+    const local = readLocalSettings(profile.id);
+    setUserSettings(local);
+    if (local.appLockEnabled && local.appLockPinHash) {
+      setIsAppLocked(true);
+    }
+
+    const unsubSettings = subscribeUserSettings(profile.id, (next) => {
+      setUserSettings(next);
+      if (!next.appLockEnabled || !next.appLockPinHash) {
+        setIsAppLocked(false);
+      }
+    });
+
+    return () => unsubSettings();
+  }, [profile?.id]);
 
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
@@ -74,6 +125,7 @@ export default function App() {
     try {
       localStorage.removeItem('forvasu_local_profile');
     } catch {}
+    setIsAppLocked(false);
     if (firebaseUser) {
       await updateMyPresence(firebaseUser.uid, false).catch(() => {});
     }
@@ -86,6 +138,9 @@ export default function App() {
     }
   }, [firebaseUser]);
 
+  const pinHashForLock =
+    userSettings.appLockEnabled && userSettings.appLockPinHash ? userSettings.appLockPinHash : null;
+
   return (
     <>
       <AnimatePresence mode="wait">
@@ -96,7 +151,7 @@ export default function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
-            className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center px-4"
+            className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center px-4"
           >
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
@@ -106,7 +161,9 @@ export default function App() {
             >
               <MessageSquare className="h-6 w-6" aria-hidden="true" />
             </motion.div>
-            <p className="mt-3 text-sm font-medium text-slate-600">Loading ForVasu...</p>
+            <p className="mt-3 text-sm font-medium text-slate-600 dark:text-slate-300">
+              Loading ForUs...
+            </p>
           </motion.div>
         ) : !profile ? (
           <motion.div
@@ -126,6 +183,18 @@ export default function App() {
               }}
             />
           </motion.div>
+        ) : isAppLocked && pinHashForLock ? (
+          <AppLockOverlay
+            key="applock"
+            uid={profile.id}
+            displayName={profile.displayName}
+            username={profile.username}
+            pinHash={pinHashForLock}
+            onUnlock={() => setIsAppLocked(false)}
+            onSignOut={() => {
+              void handleSignOut();
+            }}
+          />
         ) : (
           <motion.div
             key="workspace"
@@ -139,6 +208,11 @@ export default function App() {
               currentUser={profile}
               onUserUpdated={(updatedUser) => {
                 setProfile(updatedUser);
+              }}
+              onLockAppNow={() => {
+                if (userSettings.appLockEnabled && userSettings.appLockPinHash) {
+                  setIsAppLocked(true);
+                }
               }}
               onSignOut={() => {
                 void handleSignOut();
@@ -155,10 +229,10 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-sm"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-sm dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
             role="status"
           >
-            <WifiOff className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+            <WifiOff className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
             <span>Offline mode — waiting for connection</span>
           </motion.div>
         )}

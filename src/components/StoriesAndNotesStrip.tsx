@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Eye,
+  HeartHandshake,
   MessageSquareText,
+  Pencil,
   Plus,
+  Send,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -17,15 +22,26 @@ import {
   fetchStoryViews,
   markStoryViewed,
   MAX_MEDIA_DATA_URL_LENGTH,
+  sendStoryReplyToFriend,
+  STORY_REACTION_EMOJIS,
+  subscribeStoryReactions,
+  toggleStoryReaction,
   updateMyStatusNote,
 } from '../services/firestoreChat';
-import type { PublicUser, StoryItem, StoryViewItem } from '../types/chat';
+import type {
+  PublicUser,
+  StoryItem,
+  StoryReactionItem,
+  StoryViewItem,
+} from '../types/chat';
 import { Avatar } from './Avatar';
+import { PhotoEditorModal } from './PhotoEditorModal';
 
 interface StoriesAndNotesStripProps {
   currentUser: PublicUser;
   friends: PublicUser[];
   stories: StoryItem[];
+  closeFriendIds?: string[];
   onOpenFriendChat?: (friendId: string) => void;
 }
 
@@ -42,6 +58,7 @@ export function StoriesAndNotesStrip({
   currentUser,
   friends,
   stories,
+  closeFriendIds = [],
   onOpenFriendChat,
 }: StoriesAndNotesStripProps) {
   const [composerOpen, setComposerOpen] = useState(false);
@@ -49,6 +66,8 @@ export function StoriesAndNotesStrip({
   const [noteDraft, setNoteDraft] = useState('');
   const [storyImageUrl, setStoryImageUrl] = useState<string | null>(null);
   const [storyCaption, setStoryCaption] = useState('');
+  const [closeFriendsOnly, setCloseFriendsOnly] = useState(false);
+  const [photoEditorOpen, setPhotoEditorOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +76,11 @@ export function StoriesAndNotesStrip({
   const [viewerAuthor, setViewerAuthor] = useState<PublicUser | null>(null);
   const [viewedStoryIds, setViewedStoryIds] = useState<Set<string>>(() => new Set());
   const [ownViews, setOwnViews] = useState<StoryViewItem[]>([]);
+  const [storyReactions, setStoryReactions] = useState<StoryReactionItem[]>([]);
   const [showViewersList, setShowViewersList] = useState(false);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [replyNotice, setReplyNotice] = useState<string | null>(null);
 
   const [notePreviewUser, setNotePreviewUser] = useState<PublicUser | null>(null);
 
@@ -109,21 +132,34 @@ export function StoriesAndNotesStrip({
   const activeStory = viewerStories ? viewerStories[viewerIndex] ?? null : null;
 
   useEffect(() => {
+    setReplyDraft('');
+    setReplyNotice(null);
     if (!activeStory) {
       setOwnViews([]);
+      setStoryReactions([]);
       setShowViewersList(false);
       return;
     }
+
+    const unsubReactions = subscribeStoryReactions({
+      storyId: activeStory.id,
+      authorId: activeStory.authorId,
+      myUid: currentUser.id,
+      onReactions: setStoryReactions,
+    });
+
     if (activeStory.authorId === currentUser.id) {
-      void fetchStoryViews(activeStory.id).then(setOwnViews);
+      void fetchStoryViews(activeStory.id, activeStory.authorId).then(setOwnViews);
     } else {
       setOwnViews([]);
       setShowViewersList(false);
       if (!viewedStoryIds.has(activeStory.id)) {
         setViewedStoryIds((prev) => new Set(prev).add(activeStory.id));
-        void markStoryViewed(activeStory.id, currentUser.id);
+        void markStoryViewed(activeStory.id, currentUser.id, activeStory.authorId);
       }
     }
+
+    return () => unsubReactions();
   }, [activeStory, currentUser.id, viewedStoryIds]);
 
   function openComposer(tab: 'note' | 'story') {
@@ -131,6 +167,7 @@ export function StoriesAndNotesStrip({
     setNoteDraft(myActiveNote);
     setStoryImageUrl(null);
     setStoryCaption('');
+    setCloseFriendsOnly(false);
     setError(null);
     setComposerOpen(true);
   }
@@ -230,14 +267,24 @@ export function StoriesAndNotesStrip({
       setError('Pick a photo for your 24h story.');
       return;
     }
+    const targetFriendIds = closeFriendsOnly
+      ? friends.filter((f) => closeFriendIds.includes(f.id)).map((f) => f.id)
+      : friends.map((f) => f.id);
+
+    if (closeFriendsOnly && targetFriendIds.length === 0) {
+      setError('Add at least one Close Friend in Settings -> Privacy first.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
       await createStory({
         authorId: currentUser.id,
-        friendIds: friends.map((f) => f.id),
+        friendIds: targetFriendIds,
         imageUrl: storyImageUrl,
         caption: storyCaption,
+        closeFriendsOnly,
       });
       setComposerOpen(false);
     } catch (err) {
@@ -264,8 +311,37 @@ export function StoriesAndNotesStrip({
     }
   }
 
+  async function handleSendStoryReply(e: FormEvent) {
+    e.preventDefault();
+    if (!activeStory || !viewerAuthor || activeStory.authorId === currentUser.id) return;
+    if (!replyDraft.trim() || sendingReply) return;
+    setSendingReply(true);
+    setReplyNotice(null);
+    try {
+      await sendStoryReplyToFriend({
+        myUid: currentUser.id,
+        friendUser: viewerAuthor,
+        storyId: activeStory.id,
+        storyCaption: activeStory.caption,
+        replyText: replyDraft,
+      });
+      setReplyDraft('');
+      setReplyNotice('Reply sent to DM!');
+    } catch (err) {
+      setReplyNotice(err instanceof Error ? err.message : 'Could not send reply.');
+    } finally {
+      setSendingReply(false);
+    }
+  }
+
+  const myStoryReaction = storyReactions.find((r) => r.userId === currentUser.id);
+  const reactionByUserId = new Map<string, string>();
+  for (const r of storyReactions) {
+    reactionByUserId.set(r.userId, r.emoji);
+  }
+
   return (
-    <div className="border-b border-slate-200/80 px-3.5 py-3 bg-white">
+    <div className="border-b border-slate-200/80 px-3.5 py-3 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between mb-2.5">
         <span className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
           Stories &amp; Notes
@@ -274,14 +350,14 @@ export function StoriesAndNotesStrip({
           <button
             type="button"
             onClick={() => openComposer('note')}
-            className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap"
+            className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {myActiveNote ? 'Edit Note' : '+ Note'}
           </button>
           <button
             type="button"
             onClick={() => openComposer('story')}
-            className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-[#FFEC1F] hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-[#FFEC1F] hover:bg-slate-800 transition-colors whitespace-nowrap dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
           >
             + Story
           </button>
@@ -289,7 +365,6 @@ export function StoriesAndNotesStrip({
       </div>
 
       <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-0.5 pt-1">
-        {/* Current user tile */}
         <div className="flex w-16 shrink-0 flex-col items-center">
           <button
             type="button"
@@ -306,11 +381,13 @@ export function StoriesAndNotesStrip({
             <div
               className={`rounded-2xl p-[2.5px] transition-transform group-hover:scale-[1.03] ${
                 myStories.length > 0
-                  ? 'bg-gradient-to-tr from-[#FFEC1F] via-amber-500 to-blue-600'
-                  : 'bg-slate-200'
+                  ? myStories.some((s) => s.closeFriendsOnly)
+                    ? 'bg-gradient-to-tr from-emerald-400 via-teal-500 to-emerald-600'
+                    : 'bg-gradient-to-tr from-[#FFEC1F] via-amber-500 to-blue-600'
+                  : 'bg-slate-200 dark:bg-slate-700'
               }`}
             >
-              <div className="rounded-[13px] bg-white p-[2px]">
+              <div className="rounded-[13px] bg-white p-[2px] dark:bg-slate-900">
                 <Avatar
                   name={currentUser.displayName}
                   color={currentUser.avatarColor}
@@ -319,11 +396,11 @@ export function StoriesAndNotesStrip({
                 />
               </div>
             </div>
-            <span className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[#FFEC1F] shadow-xs">
+            <span className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[#FFEC1F] shadow-xs dark:border-slate-900">
               <Plus className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
             </span>
           </button>
-          <span className="mt-1.5 max-w-full truncate text-[11px] font-semibold text-slate-800">
+          <span className="mt-1.5 max-w-full truncate text-[11px] font-semibold text-slate-800 dark:text-slate-200">
             My Story
           </span>
           {myActiveNote && (
@@ -331,18 +408,17 @@ export function StoriesAndNotesStrip({
               type="button"
               onClick={() => openComposer('note')}
               title={myActiveNote}
-              className="mt-0.5 max-w-full truncate text-[10px] font-medium text-blue-600 hover:underline"
+              className="mt-0.5 max-w-full truncate text-[10px] font-medium text-blue-600 hover:underline dark:text-[#FFEC1F]"
             >
               “{myActiveNote}”
             </button>
           )}
         </div>
 
-        {/* Friends with active stories or notes */}
         {friendItems.map((item) => {
           const hasStories = item.stories.length > 0;
-          const allSeen =
-            hasStories && item.stories.every((s) => viewedStoryIds.has(s.id));
+          const allSeen = hasStories && item.stories.every((s) => viewedStoryIds.has(s.id));
+          const hasCloseFriendsStory = item.stories.some((s) => s.closeFriendsOnly);
 
           return (
             <div key={item.user.id} className="flex w-16 shrink-0 flex-col items-center">
@@ -366,12 +442,14 @@ export function StoriesAndNotesStrip({
                   className={`rounded-2xl p-[2.5px] transition-transform group-hover:scale-[1.03] ${
                     hasStories
                       ? allSeen
-                        ? 'bg-slate-300'
-                        : 'bg-gradient-to-tr from-[#FFEC1F] via-amber-500 to-blue-600'
-                      : 'bg-slate-200'
+                        ? 'bg-slate-300 dark:bg-slate-600'
+                        : hasCloseFriendsStory
+                          ? 'bg-gradient-to-tr from-emerald-400 via-teal-500 to-emerald-600'
+                          : 'bg-gradient-to-tr from-[#FFEC1F] via-amber-500 to-blue-600'
+                      : 'bg-slate-200 dark:bg-slate-700'
                   }`}
                 >
-                  <div className="rounded-[13px] bg-white p-[2px]">
+                  <div className="rounded-[13px] bg-white p-[2px] dark:bg-slate-900">
                     <Avatar
                       name={item.user.displayName}
                       color={item.user.avatarColor}
@@ -381,7 +459,7 @@ export function StoriesAndNotesStrip({
                   </div>
                 </div>
               </button>
-              <span className="mt-1.5 max-w-full truncate text-[11px] font-medium text-slate-700">
+              <span className="mt-1.5 max-w-full truncate text-[11px] font-medium text-slate-700 dark:text-slate-300">
                 {item.user.displayName.split(' ')[0]}
               </span>
               {item.note && (
@@ -389,7 +467,7 @@ export function StoriesAndNotesStrip({
                   type="button"
                   onClick={() => setNotePreviewUser(item.user)}
                   title={item.note}
-                  className="mt-0.5 max-w-full truncate text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                  className="mt-0.5 max-w-full truncate text-[10px] font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
                 >
                   “{item.note}”
                 </button>
@@ -416,11 +494,11 @@ export function StoriesAndNotesStrip({
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl"
+              className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-2 mb-4">
-                <h2 className="font-display text-base font-bold text-slate-900">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   24h Status &amp; Story
                 </h2>
                 <button
@@ -428,13 +506,13 @@ export function StoriesAndNotesStrip({
                   disabled={saving}
                   onClick={() => setComposerOpen(false)}
                   aria-label="Close modal"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 mb-4">
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 mb-4 dark:bg-slate-800">
                 <button
                   type="button"
                   onClick={() => {
@@ -443,8 +521,8 @@ export function StoriesAndNotesStrip({
                   }}
                   className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-all ${
                     composerTab === 'note'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                   }`}
                 >
                   <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
@@ -458,8 +536,8 @@ export function StoriesAndNotesStrip({
                   }}
                   className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-all ${
                     composerTab === 'story'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                   }`}
                 >
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
@@ -468,14 +546,14 @@ export function StoriesAndNotesStrip({
               </div>
 
               {error && (
-                <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300">
                   {error}
                 </div>
               )}
 
               {composerTab === 'note' ? (
                 <div className="space-y-3">
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Share a quick 60-character status note visible to your friends for 24 hours.
                   </p>
                   <div>
@@ -485,7 +563,7 @@ export function StoriesAndNotesStrip({
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
                       placeholder="What's on your mind right now?"
-                      className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
                     />
                     <div className="mt-1 flex justify-end font-mono text-[11px] text-slate-400 tabular-nums">
                       {noteDraft.length}/60
@@ -497,7 +575,7 @@ export function StoriesAndNotesStrip({
                         type="button"
                         disabled={saving}
                         onClick={() => void handleClearNote()}
-                        className="min-h-[40px] rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                        className="min-h-[40px] rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
                       >
                         Clear Note
                       </button>
@@ -506,7 +584,7 @@ export function StoriesAndNotesStrip({
                       type="button"
                       disabled={saving}
                       onClick={() => void handleSaveNote()}
-                      className="min-h-[40px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                      className="min-h-[40px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
                     >
                       {saving ? 'Saving...' : 'Save Note'}
                     </button>
@@ -514,8 +592,8 @@ export function StoriesAndNotesStrip({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <p className="text-xs text-slate-500">
-                    Post a photo story that only your accepted friends can view for 24 hours.
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Post a photo story visible for 24 hours. Choose All Friends or Close Friends only.
                   </p>
                   <input
                     ref={fileInputRef}
@@ -525,39 +603,77 @@ export function StoriesAndNotesStrip({
                     className="hidden"
                   />
                   {storyImageUrl ? (
-                    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-950">
+                    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 dark:border-slate-700">
                       <img
                         src={storyImageUrl}
                         alt="Story preview"
                         className="max-h-60 w-full object-contain"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setStoryImageUrl(null)}
-                        aria-label="Remove selected story photo"
-                        className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900/80 text-white hover:bg-slate-900"
-                      >
-                        <X className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPhotoEditorOpen(true)}
+                          className="inline-flex h-8 items-center gap-1 rounded-xl bg-slate-900/85 px-2.5 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-900"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Draw / Text</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStoryImageUrl(null)}
+                          aria-label="Remove selected story photo"
+                          className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900/85 text-white hover:bg-slate-900"
+                        >
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex w-full min-h-[124px] flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/80 p-4 text-xs font-semibold text-slate-600 hover:border-slate-900 hover:bg-slate-100/70 transition-colors"
+                      className="flex w-full min-h-[124px] flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/80 p-4 text-xs font-semibold text-slate-600 hover:border-slate-900 hover:bg-slate-100/70 transition-colors dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:border-[#FFEC1F]"
                     >
-                      <Camera className="h-6 w-6 text-slate-900" aria-hidden="true" />
+                      <Camera className="h-6 w-6 text-slate-900 dark:text-[#FFEC1F]" aria-hidden="true" />
                       <span>Choose a photo for your story</span>
                     </button>
                   )}
 
+                  {/* Audience Selector */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCloseFriendsOnly(false)}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        !closeFriendsOnly
+                          ? 'border-slate-900 bg-slate-900 text-[#FFEC1F] dark:border-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>All Friends ({friends.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCloseFriendsOnly(true)}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        closeFriendsOnly
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Close Friends ({closeFriendIds.length})</span>
+                    </button>
+                  </div>
+
                   <input
                     type="text"
-                    maxLength={160}
+                    maxLength={150}
                     value={storyCaption}
                     onChange={(e) => setStoryCaption(e.target.value)}
                     placeholder="Add a caption (optional)"
-                    className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
                   />
 
                   <div className="flex items-center justify-end gap-2 pt-1">
@@ -569,7 +685,7 @@ export function StoriesAndNotesStrip({
                           setComposerOpen(false);
                           openStoryViewer(currentUser, myStories);
                         }}
-                        className="min-h-[40px] rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        className="min-h-[40px] rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
                         View My Story ({myStories.length})
                       </button>
@@ -578,7 +694,7 @@ export function StoriesAndNotesStrip({
                       type="button"
                       disabled={saving || !storyImageUrl}
                       onClick={() => void handlePublishStory()}
-                      className="min-h-[40px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50"
+                      className="min-h-[40px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
                     >
                       {saving ? 'Posting...' : 'Share Story'}
                     </button>
@@ -589,6 +705,18 @@ export function StoriesAndNotesStrip({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Photo Editor for Story */}
+      {photoEditorOpen && storyImageUrl && (
+        <PhotoEditorModal
+          imageUrl={storyImageUrl}
+          onSave={(edited) => {
+            setStoryImageUrl(edited);
+            setPhotoEditorOpen(false);
+          }}
+          onClose={() => setPhotoEditorOpen(false)}
+        />
+      )}
 
       {/* Friend Status Note Preview Modal */}
       <AnimatePresence>
@@ -607,7 +735,7 @@ export function StoriesAndNotesStrip({
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              className="w-full max-w-xs rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl"
+              className="w-full max-w-xs rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
@@ -618,22 +746,22 @@ export function StoriesAndNotesStrip({
                   size="md"
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-900">
+                  <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                     {notePreviewUser.displayName}
                   </p>
-                  <p className="truncate font-mono text-xs text-slate-500">
+                  <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                     @{notePreviewUser.username}
                   </p>
                 </div>
               </div>
-              <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-sm font-medium text-slate-800">
+              <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-sm font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
                 {notePreviewUser.statusNote}
               </div>
               <div className="mt-4 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setNotePreviewUser(null)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="min-h-[38px] rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Close
                 </button>
@@ -645,7 +773,7 @@ export function StoriesAndNotesStrip({
                       setNotePreviewUser(null);
                       onOpenFriendChat(uid);
                     }}
-                    className="min-h-[38px] rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                    className="min-h-[38px] rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
                   >
                     Reply in Chat
                   </button>
@@ -673,7 +801,6 @@ export function StoriesAndNotesStrip({
               className="relative flex h-full max-h-[780px] w-full max-w-md flex-col justify-between overflow-hidden rounded-3xl border border-slate-800 bg-slate-900 text-white shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Top progress & header */}
               <div className="z-10 bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4">
                 <div className="flex items-center gap-1 mb-3">
                   {viewerStories.map((s, idx) => (
@@ -695,7 +822,14 @@ export function StoriesAndNotesStrip({
                       size="sm"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{viewerAuthor.displayName}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-semibold">{viewerAuthor.displayName}</p>
+                        {activeStory.closeFriendsOnly && (
+                          <span className="rounded-md bg-emerald-500/90 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            Close Friends
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-300">
                         {formatTimeAgo(activeStory.createdAtMs)}
                       </p>
@@ -725,7 +859,6 @@ export function StoriesAndNotesStrip({
                 </div>
               </div>
 
-              {/* Story Image + Left/Right navigation */}
               <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black">
                 <img
                   src={activeStory.imageUrl}
@@ -757,15 +890,14 @@ export function StoriesAndNotesStrip({
                 )}
               </div>
 
-              {/* Caption & Viewers Footer */}
-              <div className="z-10 bg-gradient-to-t from-black/90 via-black/70 to-transparent p-4">
+              <div className="z-10 bg-gradient-to-t from-black/95 via-black/80 to-transparent p-4 space-y-2.5">
                 {activeStory.caption && (
-                  <p className="mb-2 text-center text-sm text-white leading-relaxed">
+                  <p className="text-center text-sm text-white leading-relaxed">
                     {activeStory.caption}
                   </p>
                 )}
 
-                {activeStory.authorId === currentUser.id && (
+                {activeStory.authorId === currentUser.id ? (
                   <div>
                     <button
                       type="button"
@@ -775,11 +907,12 @@ export function StoriesAndNotesStrip({
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         Seen by {ownViews.filter((v) => v.viewerId !== currentUser.id).length}
+                        {storyReactions.length > 0 ? ` · ${storyReactions.length} reactions` : ''}
                       </span>
                     </button>
 
                     {showViewersList && (
-                      <div className="mt-2.5 max-h-36 overflow-y-auto rounded-2xl border border-white/15 bg-slate-900/95 p-3 space-y-1.5">
+                      <div className="mt-2.5 max-h-40 overflow-y-auto rounded-2xl border border-white/15 bg-slate-900/95 p-3 space-y-1.5">
                         {ownViews.filter((v) => v.viewerId !== currentUser.id).length === 0 ? (
                           <p className="text-center text-xs text-slate-400">No friend views yet</p>
                         ) : (
@@ -787,6 +920,7 @@ export function StoriesAndNotesStrip({
                             .filter((v) => v.viewerId !== currentUser.id)
                             .map((v) => {
                               const u = userById.get(v.viewerId);
+                              const reaction = reactionByUserId.get(v.viewerId);
                               return (
                                 <div
                                   key={v.viewerId}
@@ -794,6 +928,7 @@ export function StoriesAndNotesStrip({
                                 >
                                   <span className="truncate font-medium text-slate-100">
                                     {u?.displayName || 'Friend'}
+                                    {reaction ? ` · ${reaction}` : ''}
                                   </span>
                                   <span className="text-[11px] text-slate-400">
                                     {formatTimeAgo(v.viewedAt)}
@@ -803,6 +938,63 @@ export function StoriesAndNotesStrip({
                             })
                         )}
                       </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-center gap-1.5">
+                      {STORY_REACTION_EMOJIS.map((emoji) => {
+                        const selected = myStoryReaction?.emoji === emoji;
+                        return (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() =>
+                              void toggleStoryReaction({
+                                storyId: activeStory.id,
+                                authorId: activeStory.authorId,
+                                myUid: currentUser.id,
+                                emoji,
+                              })
+                            }
+                            className={`flex h-8 w-8 items-center justify-center rounded-full text-base transition-transform hover:scale-110 ${
+                              selected
+                                ? 'bg-[#FFEC1F] ring-2 ring-white'
+                                : 'bg-white/10 hover:bg-white/20'
+                            }`}
+                          >
+                            {emoji}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <form onSubmit={(e) => void handleSendStoryReply(e)} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={500}
+                        value={replyDraft}
+                        onChange={(e) => setReplyDraft(e.target.value)}
+                        placeholder={`Reply to ${viewerAuthor.displayName.split(' ')[0]}'s story...`}
+                        className="flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder:text-slate-300 focus:border-[#FFEC1F] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingReply || !replyDraft.trim()}
+                        aria-label="Send story reply"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFEC1F] text-slate-950 hover:bg-[#f5e100] disabled:opacity-50"
+                      >
+                        {replyNotice === 'Reply sent to DM!' ? (
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Send className="h-4 w-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </form>
+                    {replyNotice && (
+                      <p className="text-center text-[11px] font-medium text-[#FFEC1F]">
+                        {replyNotice}
+                      </p>
                     )}
                   </div>
                 )}

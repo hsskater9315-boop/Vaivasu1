@@ -1,33 +1,65 @@
 import {
   createUserWithEmailAndPassword,
   deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
+  updatePassword,
+  updateProfile,
 } from 'firebase/auth';
-import { auth } from '../firebase';
-import { supabase } from '../supabase';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import type { Unsubscribe } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { supabase } from '../supabase';
 import type {
-  CallKind,
-  CallSession,
-  CallStatus,
+  ChangelogItem,
   ChatMessage,
   ChatPref,
   ChatTheme,
+  FeedbackCategory,
+  FeedbackItem,
+  FeedbackStatus,
   FriendRequestItem,
   GroupChat,
+  GroupPoll,
   MessageReaction,
+  NotificationTone,
   PublicUser,
   RelationshipStatus,
   ReplySnippet,
   Room,
   SavedMessageItem,
-  SdpPayload,
   SharedProfileImage,
   StoryItem,
+  StoryReactionItem,
+  StoryReplyRef,
   StoryViewItem,
+  ThemeMode,
+  UserModerationRecord,
   UserProfileData,
   UserSearchResult,
+  UserSettings,
 } from '../types/chat';
+import {
+  decodeMessageContent,
+  decodeStoryCaption,
+  encodeMessageContent,
+  encodeStoryCaption,
+  formatReadableMessagePreview,
+} from '../utils/messageFormat';
 
 export const ALLOWED_REACTION_EMOJIS = ['❤️', '😂', '👍', '🔥', '😮', '😢'] as const;
 export const MAX_MEDIA_DATA_URL_LENGTH = 680_000;
@@ -139,8 +171,11 @@ export function isDeveloperUser(identifier?: string | null): boolean {
     s.includes('hsskater9315@gmail.com') ||
     s.includes('himanshu') ||
     s.includes('hmxerr') ||
+    s.includes('hsskater') ||
     s === 'himanshu' ||
-    s === 'hmxerr'
+    s === 'hmxerr' ||
+    s === 'hsskater' ||
+    s === 'hsskater9315'
   );
 }
 
@@ -249,7 +284,7 @@ export async function claimUsernameAndCreateProfile(params: {
     display_name: safeDisplayName,
     avatar_color: avatarColor,
     avatar_url: null,
-    bio: isDev ? 'Official Creator & Lead Developer of ForVasu 🛡️' : '',
+    bio: isDev ? 'Official Creator & Lead Developer of ForUs 🛡️' : '',
     status_note: '',
     status_note_expires_at: 0,
     friends_count: 0,
@@ -306,7 +341,7 @@ export async function claimUsernameAndCreateProfile(params: {
     displayName: safeDisplayName,
     avatarColor,
     avatarUrl: null,
-    bio: isDev ? 'Official Creator & Lead Developer of ForVasu 🛡️' : '',
+    bio: isDev ? 'Official Creator & Lead Developer of ForUs 🛡️' : '',
     friendsCount: 0,
     online: true,
     lastSeenAt: now,
@@ -365,7 +400,7 @@ export async function ensureDeveloperChatForUser(myUid: string): Promise<void> {
         sender_id: devUser.id,
         sender_username: devUser.username,
         sender_display_name: devUser.display_name || devUser.username,
-        content: '👋 Welcome to ForVasu! I am Hmxerr, the official developer & admin. Feel free to message me anytime if you have any feedback or questions!',
+        content: '👋 Welcome to ForUs! I am Hmxerr, the official developer & admin. Feel free to message me anytime if you have any feedback or questions!',
         data_url: null,
         created_at_ms: now,
       });
@@ -878,6 +913,7 @@ export function subscribeRoomMessages(
         const rA = Array.isArray(d.reactions_a) ? (d.reactions_a as string[]) : [];
         const rB = Array.isArray(d.reactions_b) ? (d.reactions_b as string[]) : [];
         const isOwn = senderId === myUid;
+        const decoded = decodeMessageContent(String(d.content || ''));
 
         list.push({
           id: String(d.id),
@@ -889,7 +925,7 @@ export function subscribeRoomMessages(
           senderDisplayName: sender?.displayName || 'User',
           senderColor: sender?.avatarColor || '#2563EB',
           senderAvatarUrl: sender?.avatarUrl ?? null,
-          content: String(d.content || ''),
+          content: decoded.content,
           imageUrl: typeof d.image_url === 'string' ? d.image_url : null,
           audioUrl: typeof d.audio_url === 'string' ? d.audio_url : null,
           audioDurationMs: typeof d.audio_duration_ms === 'number' ? d.audio_duration_ms : null,
@@ -900,6 +936,11 @@ export function subscribeRoomMessages(
           expiresAt: expiresAtMs,
           deliveredAt: isOwn && otherDeliveredAt >= createdAtMs ? otherDeliveredAt : null,
           seenAt: isOwn && otherSeenAt >= createdAtMs ? otherSeenAt : null,
+          editedAt: decoded.editedAt,
+          stickerId: decoded.stickerId,
+          forwarded: decoded.forwarded,
+          pollId: decoded.pollId,
+          storyReply: decoded.storyReply,
           reactionsA: rA,
           reactionsB: rB,
           reactions: buildReactionList(String(d.user_a || userA), String(d.user_b || userB), rA, rB),
@@ -931,12 +972,15 @@ export async function sendMessageToRoom(params: {
   replyTo?: ReplySnippet | null;
   viewOnce?: boolean;
   disappearAfterMs?: number | null;
+  stickerId?: string | null;
+  forwarded?: boolean;
+  storyReply?: StoryReplyRef | null;
 }): Promise<void> {
   const userA = params.room.userA;
   const userB = params.room.userB;
   if (!userA || !userB) throw new Error('Invalid room participants.');
-  const trimmed = params.content.trim().slice(0, 2000);
-  if (!trimmed && !params.imageUrl && !params.audioUrl) return;
+  const trimmed = params.content.trim().slice(0, 1800);
+  if (!trimmed && !params.imageUrl && !params.audioUrl && !params.stickerId) return;
 
   const now = Date.now();
   const isViewOnce = Boolean(params.viewOnce);
@@ -944,23 +988,32 @@ export async function sendMessageToRoom(params: {
   const expiresAtMs =
     params.disappearAfterMs && params.disappearAfterMs > 0 ? now + params.disappearAfterMs : null;
 
+  const encodedContent = isViewOnce
+    ? ''
+    : encodeMessageContent({
+        content: trimmed,
+        forwarded: params.forwarded,
+        stickerId: params.stickerId,
+        storyReply: params.storyReply,
+      });
+
   const safeReply = params.replyTo
     ? {
         id: params.replyTo.id,
         senderDisplayName: params.replyTo.senderDisplayName.slice(0, 40),
-        content: params.replyTo.content.slice(0, 300),
+        content: formatReadableMessagePreview(params.replyTo.content).slice(0, 300),
         hasImage: Boolean(params.replyTo.hasImage),
         hasAudio: Boolean(params.replyTo.hasAudio),
       }
     : null;
 
-  await supabase.from('messages').insert({
+  const { error: insertError } = await supabase.from('messages').insert({
     id: messageId,
     room_id: params.room.id,
     user_a: userA,
     user_b: userB,
     sender_id: params.myUid,
-    content: isViewOnce ? '' : trimmed,
+    content: encodedContent,
     image_url: isViewOnce ? null : (params.imageUrl ?? null),
     audio_url: isViewOnce ? null : (params.audioUrl ?? null),
     audio_duration_ms: params.audioDurationMs ?? null,
@@ -974,15 +1027,23 @@ export async function sendMessageToRoom(params: {
     created_at_ms: now,
   });
 
+  if (insertError) {
+    throw new Error(insertError.message || 'Could not send message.');
+  }
+
   const roomCursorField =
     params.myUid === userA
       ? { user_a_last_seen_at: now, user_a_last_delivered_at: now, typing_user_a_until: 0 }
       : { user_b_last_seen_at: now, user_b_last_delivered_at: now, typing_user_b_until: 0 };
 
-  await supabase
+  const { error: roomError } = await supabase
     .from('rooms')
     .update({ ...roomCursorField, last_message_at: now, updated_at: new Date().toISOString() })
     .eq('id', params.room.id);
+
+  if (roomError) {
+    console.warn('Room metadata update failed:', roomError.message);
+  }
 }
 
 export async function toggleMessageReaction(
@@ -1005,7 +1066,44 @@ export async function toggleMessageReaction(
 }
 
 export async function deleteMessageFromRoom(_roomId: string, messageId: string): Promise<void> {
-  await supabase.from('messages').delete().eq('id', messageId);
+  const { error } = await supabase.from('messages').delete().eq('id', messageId);
+  if (error) {
+    throw new Error(error.message || 'Could not unsend message.');
+  }
+}
+
+export async function editMessageInRoom(params: {
+  roomId: string;
+  message: ChatMessage;
+  myUid: string;
+  newContent: string;
+}): Promise<void> {
+  if (params.message.senderId !== params.myUid) {
+    throw new Error('You can only edit your own messages.');
+  }
+  if (Date.now() - params.message.createdAt > 15 * 60 * 1000) {
+    throw new Error('Messages can only be edited within 15 minutes.');
+  }
+  const clean = params.newContent.trim().slice(0, 1800);
+  if (!clean) {
+    throw new Error('Message text cannot be empty.');
+  }
+  const encoded = encodeMessageContent({
+    content: clean,
+    forwarded: params.message.forwarded,
+    storyReply: params.message.storyReply,
+    editedAt: Date.now(),
+  });
+  const { error } = await supabase
+    .from('messages')
+    .update({ content: encoded, updated_at: new Date().toISOString() })
+    .eq('id', params.message.id)
+    .eq('room_id', params.roomId)
+    .eq('sender_id', params.myUid);
+
+  if (error) {
+    throw new Error(error.message || 'Could not edit message.');
+  }
 }
 
 export async function openAndBurnViewOnceSnap(
@@ -1220,6 +1318,7 @@ export async function createStory(params: {
   friendIds: string[];
   imageUrl: string;
   caption: string;
+  closeFriendsOnly?: boolean;
 }): Promise<string> {
   const viewerIds = Array.from(
     new Set([params.authorId, ...params.friendIds.filter((id) => id && id !== params.authorId)]),
@@ -1227,9 +1326,9 @@ export async function createStory(params: {
   const storyId = `story_${Math.random().toString(36).slice(2)}_${Date.now()}`;
   const now = Date.now();
   const expiresAtMs = now + 24 * 60 * 60 * 1000;
-  const caption = params.caption.trim().slice(0, 160);
+  const caption = encodeStoryCaption(params.caption, Boolean(params.closeFriendsOnly));
 
-  await supabase.from('stories').insert({
+  const { error } = await supabase.from('stories').insert({
     id: storyId,
     author_id: params.authorId,
     viewer_ids: viewerIds,
@@ -1238,6 +1337,9 @@ export async function createStory(params: {
     created_at_ms: now,
     expires_at_ms: expiresAtMs,
   });
+  if (error) {
+    throw new Error(error.message || 'Could not publish story.');
+  }
   return storyId;
 }
 
@@ -1264,12 +1366,14 @@ export function subscribeStories(
           void supabase.from('stories').delete().eq('id', d.id);
           continue;
         }
+        const decodedCap = decodeStoryCaption(String(d.caption || ''));
         list.push({
           id: String(d.id),
           authorId: String(d.author_id),
           viewerIds: Array.isArray(d.viewer_ids) ? (d.viewer_ids as string[]) : [],
           imageUrl: String(d.image_url || ''),
-          caption: String(d.caption || ''),
+          caption: decodedCap.caption,
+          closeFriendsOnly: decodedCap.closeFriendsOnly,
           createdAtMs: Number(d.created_at_ms || 0),
           expiresAtMs,
         });
@@ -1290,12 +1394,204 @@ export function subscribeStories(
   };
 }
 
-export async function markStoryViewed(_storyId: string, _viewerId: string): Promise<void> {
-  // no-op or handled in viewerIds
+export async function markStoryViewed(
+  storyId: string,
+  viewerId: string,
+  authorId?: string,
+): Promise<void> {
+  if (!storyId || !viewerId || !authorId || auth.currentUser?.uid !== viewerId) return;
+  const viewId = `${storyId}__${viewerId}`;
+  try {
+    const ref = doc(db, 'storyViews', viewId);
+    const existing = await getDoc(ref);
+    if (existing.exists()) return;
+    await setDoc(ref, {
+      id: viewId,
+      storyId,
+      authorId,
+      viewerId,
+      viewedAtMs: Date.now(),
+      viewedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking view receipt write
+  }
 }
 
-export async function fetchStoryViews(_storyId: string): Promise<StoryViewItem[]> {
-  return [];
+export async function fetchStoryViews(storyId: string, authorId?: string): Promise<StoryViewItem[]> {
+  if (!storyId || !authorId || auth.currentUser?.uid !== authorId) return [];
+  try {
+    const q = query(
+      collection(db, 'storyViews'),
+      where('storyId', '==', storyId),
+      where('authorId', '==', authorId),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          viewerId: String(data.viewerId || ''),
+          viewedAt: Number(data.viewedAtMs || 0),
+        };
+      })
+      .filter((v) => Boolean(v.viewerId))
+      .sort((a, b) => b.viewedAt - a.viewedAt);
+  } catch {
+    return [];
+  }
+}
+
+export const STORY_REACTION_EMOJIS = ['❤️', '🔥', '😂', '😮', '😍', '👏'] as const;
+
+export async function toggleStoryReaction(params: {
+  storyId: string;
+  authorId: string;
+  myUid: string;
+  emoji: string;
+}): Promise<void> {
+  if (!STORY_REACTION_EMOJIS.includes(params.emoji as (typeof STORY_REACTION_EMOJIS)[number])) return;
+  if (auth.currentUser?.uid !== params.myUid) return;
+  const reactionId = `${params.storyId}__${params.myUid}`;
+  const path = `storyReactions/${reactionId}`;
+  const ref = doc(db, 'storyReactions', reactionId);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const currentEmoji = existingSnap.data()?.emoji;
+      if (currentEmoji === params.emoji) {
+        await deleteDoc(ref);
+        return;
+      }
+      await updateDoc(ref, {
+        emoji: params.emoji,
+        updatedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: reactionId,
+        storyId: params.storyId,
+        authorId: params.authorId,
+        userId: params.myUid,
+        emoji: params.emoji,
+        updatedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeStoryReactions(params: {
+  storyId: string;
+  authorId: string;
+  myUid: string;
+  onReactions: (reactions: StoryReactionItem[]) => void;
+}): Unsubscribe {
+  if (!params.storyId || !params.myUid || auth.currentUser?.uid !== params.myUid) {
+    params.onReactions([]);
+    return () => {};
+  }
+  const isAuthor = params.authorId === params.myUid;
+  const q = isAuthor
+    ? query(
+        collection(db, 'storyReactions'),
+        where('storyId', '==', params.storyId),
+        where('authorId', '==', params.myUid),
+      )
+    : query(
+        collection(db, 'storyReactions'),
+        where('storyId', '==', params.storyId),
+        where('userId', '==', params.myUid),
+      );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StoryReactionItem[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            storyId: String(data.storyId || ''),
+            authorId: String(data.authorId || ''),
+            userId: String(data.userId || ''),
+            emoji: String(data.emoji || ''),
+            updatedAtMs: Number(data.updatedAtMs || Date.now()),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      params.onReactions(list);
+    },
+    () => {
+      params.onReactions([]);
+    },
+  );
+}
+
+export async function sendStoryReplyToFriend(params: {
+  myUid: string;
+  friendUser: PublicUser;
+  storyId: string;
+  storyCaption: string;
+  replyText: string;
+}): Promise<string> {
+  const cleanReply = params.replyText.trim().slice(0, 1500);
+  if (!cleanReply) {
+    throw new Error('Please write a reply first.');
+  }
+  const { pairId, userA, userB } = getPairInfo(params.myUid, params.friendUser.id);
+  const now = Date.now();
+
+  const { data: existingRoom } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('id', pairId)
+    .maybeSingle();
+
+  if (!existingRoom) {
+    await supabase.from('rooms').upsert({
+      id: pairId,
+      type: 'dm',
+      user_a: userA,
+      user_b: userB,
+      created_by: params.myUid,
+      user_a_last_delivered_at: now,
+      user_a_last_seen_at: now,
+      user_b_last_delivered_at: now,
+      user_b_last_seen_at: now,
+      typing_user_a_until: 0,
+      typing_user_b_until: 0,
+      last_message_at: now,
+    });
+  }
+
+  const roomObj: Room = {
+    id: pairId,
+    name: params.friendUser.displayName,
+    slug: `@${params.friendUser.username}`,
+    description: `@${params.friendUser.username}`,
+    type: 'dm',
+    createdBy: params.myUid,
+    createdAt: now,
+    userA,
+    userB,
+  };
+
+  await sendMessageToRoom({
+    room: roomObj,
+    myUid: params.myUid,
+    content: cleanReply,
+    storyReply: {
+      storyId: params.storyId,
+      caption: params.storyCaption.slice(0, 80),
+    },
+  });
+
+  return pairId;
 }
 
 export async function deleteStory(storyId: string): Promise<void> {
@@ -1344,128 +1640,537 @@ export function computeChatStreak(messages: ChatMessage[], uidA: string, uidB: s
   return streak;
 }
 
+// ---------- 2. Chat Preferences & Themes ----------
+
+const CHAT_PREFS_STORAGE_KEY = 'forus_chat_prefs_v1';
+
 export function subscribeChatPrefs(
-  _myUid: string,
+  myUid: string,
   onChange: (prefsByRoomId: Record<string, ChatPref>) => void,
 ): Unsubscribe {
-  onChange({});
-  return () => {};
+  if (!myUid) {
+    onChange({});
+    return () => {};
+  }
+
+  const loadPrefs = () => {
+    try {
+      const raw = localStorage.getItem(`${CHAT_PREFS_STORAGE_KEY}_${myUid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, ChatPref>;
+        onChange(parsed);
+        return;
+      }
+    } catch {}
+    onChange({});
+  };
+
+  loadPrefs();
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === `${CHAT_PREFS_STORAGE_KEY}_${myUid}`) {
+      loadPrefs();
+    }
+  };
+
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+  };
 }
 
-export async function upsertChatPref(_params: {
+export async function upsertChatPref(params: {
   myUid: string;
   roomId: string;
   current?: ChatPref;
-  patch: Partial<Pick<ChatPref, 'pinned' | 'theme' | 'clearedAtMs' | 'lastSeenAtMs'>>;
+  patch: Partial<Pick<ChatPref, 'pinned' | 'theme' | 'wallpaperUrl' | 'mutedUntilMs' | 'clearedAtMs' | 'lastSeenAtMs'>>;
 }): Promise<void> {
-  // no-op locally
+  if (!params.myUid || !params.roomId) return;
+  try {
+    const storageKey = `${CHAT_PREFS_STORAGE_KEY}_${params.myUid}`;
+    const raw = localStorage.getItem(storageKey);
+    const allPrefs = (raw ? JSON.parse(raw) : {}) as Record<string, ChatPref>;
+
+    const existing = allPrefs[params.roomId] || params.current || {
+      roomId: params.roomId,
+      pinned: false,
+      theme: 'default',
+      wallpaperUrl: null,
+      mutedUntilMs: 0,
+      clearedAtMs: 0,
+      lastSeenAtMs: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const updated: ChatPref = {
+      ...existing,
+      ...params.patch,
+      updatedAt: Date.now(),
+    };
+
+    allPrefs[params.roomId] = updated;
+    localStorage.setItem(storageKey, JSON.stringify(allPrefs));
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  } catch (err) {
+    console.error('Failed to save chat pref:', err);
+    throw err;
+  }
 }
 
 // ---------- 3. Saved / Starred Messages ----------
 
+const SAVED_MESSAGES_STORAGE_KEY = 'forus_saved_messages_v1';
+
 export function subscribeSavedMessages(
-  _myUid: string,
+  myUid: string,
   onChange: (items: SavedMessageItem[]) => void,
 ): Unsubscribe {
-  onChange([]);
-  return () => {};
+  if (!myUid) {
+    onChange([]);
+    return () => {};
+  }
+
+  const loadSaved = () => {
+    try {
+      const raw = localStorage.getItem(`${SAVED_MESSAGES_STORAGE_KEY}_${myUid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SavedMessageItem[];
+        onChange(parsed);
+        return;
+      }
+    } catch {}
+    onChange([]);
+  };
+
+  loadSaved();
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === `${SAVED_MESSAGES_STORAGE_KEY}_${myUid}`) {
+      loadSaved();
+    }
+  };
+
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+  };
 }
 
-export async function saveMessageBookmark(_params: {
+export async function saveMessageBookmark(params: {
   myUid: string;
   roomName: string;
   message: ChatMessage;
-}): Promise<void> {}
+}): Promise<void> {
+  if (!params.myUid || !params.message) return;
+  try {
+    const storageKey = `${SAVED_MESSAGES_STORAGE_KEY}_${params.myUid}`;
+    const raw = localStorage.getItem(storageKey);
+    const list = (raw ? JSON.parse(raw) : []) as SavedMessageItem[];
 
-export async function removeSavedMessage(_myUid: string, _messageId: string): Promise<void> {}
+    if (list.some((item) => item.id === params.message.id)) return;
 
-// ---------- 4. 1-to-1 Audio & Video Calls (WebRTC Signaling) ----------
+    const newItem: SavedMessageItem = {
+      id: params.message.id,
+      roomId: params.message.roomId,
+      roomName: params.roomName,
+      senderDisplayName: params.message.senderDisplayName,
+      senderUsername: params.message.senderName,
+      content: formatReadableMessagePreview(params.message.content),
+      imageUrl: params.message.imageUrl,
+      audioUrl: params.message.audioUrl,
+      createdAtMs: params.message.createdAt,
+      savedAt: Date.now(),
+    };
 
-export function subscribeCalls(
-  _myUid: string,
-  onChange: (calls: CallSession[]) => void,
-): Unsubscribe {
-  onChange([]);
-  return () => {};
+    list.unshift(newItem);
+    localStorage.setItem(storageKey, JSON.stringify(list));
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  } catch (err) {
+    console.error('Failed to save bookmark:', err);
+    throw err;
+  }
 }
 
-export async function createCallOffer(_params: {
-  roomId: string;
-  callerId: string;
-  calleeId: string;
-  kind: CallKind;
-  offer: SdpPayload;
-}): Promise<string> {
-  return '';
+export async function removeSavedMessage(myUid: string, messageId: string): Promise<void> {
+  if (!myUid || !messageId) return;
+  try {
+    const storageKey = `${SAVED_MESSAGES_STORAGE_KEY}_${myUid}`;
+    const raw = localStorage.getItem(storageKey);
+    const list = (raw ? JSON.parse(raw) : []) as SavedMessageItem[];
+
+    const filtered = list.filter((item) => item.id !== messageId);
+    localStorage.setItem(storageKey, JSON.stringify(filtered));
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  } catch (err) {
+    console.error('Failed to remove bookmark:', err);
+    throw err;
+  }
 }
 
-export async function answerCall(_callId: string, _answer: SdpPayload): Promise<void> {}
+// ---------- 4. Friends-Only Group Chats ----------
 
-export async function updateCallStatus(
-  _callId: string,
-  _status: Extract<CallStatus, 'ended' | 'declined' | 'missed'>,
-): Promise<void> {}
+const groupRefreshersByUid = new Map<string, Set<() => Promise<void>>>();
+const groupMessageRefreshersByGroupId = new Map<string, Set<() => Promise<void>>>();
 
-export async function addCallCandidate(
-  _callId: string,
-  _senderId: string,
-  _candidate: RTCIceCandidateInit,
-): Promise<void> {}
-
-export function subscribeCallCandidates(
-  _callId: string,
-  _myUid: string,
-  _onRemoteCandidate: (candidateId: string, candidate: RTCIceCandidateInit) => void,
-): Unsubscribe {
-  return () => {};
+async function refreshGroupListenersForUsers(uids?: string[]) {
+  const tasks: Promise<void>[] = [];
+  if (uids && uids.length > 0) {
+    const seen = new Set<() => Promise<void>>();
+    for (const uid of uids) {
+      const set = groupRefreshersByUid.get(uid);
+      if (!set) continue;
+      for (const fn of set) {
+        if (!seen.has(fn)) {
+          seen.add(fn);
+          tasks.push(fn());
+        }
+      }
+    }
+  } else {
+    for (const set of groupRefreshersByUid.values()) {
+      for (const fn of set) {
+        tasks.push(fn());
+      }
+    }
+  }
+  await Promise.allSettled(tasks);
 }
 
-// ---------- 5. Friends-Only Group Chats ----------
+async function refreshGroupMessages(groupId: string) {
+  const set = groupMessageRefreshersByGroupId.get(groupId);
+  if (!set || set.size === 0) return;
+  await Promise.allSettled(Array.from(set).map((fn) => fn()));
+}
+
+function mapGroupRow(d: Record<string, unknown>): GroupChat {
+  return {
+    id: String(d.id),
+    name: String(d.name || 'Group'),
+    avatarColor: String(d.avatar_color || '#2563EB'),
+    createdBy: String(d.created_by || ''),
+    memberIds: Array.isArray(d.member_ids) ? (d.member_ids as string[]) : [],
+    typingUid: typeof d.typing_uid === 'string' ? d.typing_uid : null,
+    typingName: typeof d.typing_name === 'string' ? d.typing_name : null,
+    typingUntilMs: Number(d.typing_until || 0),
+    lastMessageAtMs: Number(d.last_message_at || 0),
+    createdAt: d.created_at ? new Date(String(d.created_at)).getTime() : Date.now(),
+  };
+}
+
+function buildGroupReactionList(reactionsByUser: Record<string, string[]>): MessageReaction[] {
+  const byEmoji = new Map<string, string[]>();
+  for (const [uid, emojis] of Object.entries(reactionsByUser)) {
+    if (!Array.isArray(emojis)) continue;
+    for (const emoji of emojis) {
+      const existing = byEmoji.get(emoji) ?? [];
+      if (!existing.includes(uid)) {
+        byEmoji.set(emoji, [...existing, uid]);
+      }
+    }
+  }
+  return Array.from(byEmoji.entries()).map(([emoji, userIds]) => ({ emoji, userIds }));
+}
 
 export function subscribeUserGroups(
-  _myUid: string,
+  myUid: string,
   onChange: (groups: GroupChat[]) => void,
 ): Unsubscribe {
-  onChange([]);
-  return () => {};
+  if (!myUid) {
+    onChange([]);
+    return () => {};
+  }
+
+  let active = true;
+
+  async function fetchGroups() {
+    try {
+      const { data, error } = await supabase
+        .from('groups')
+        .select('*')
+        .contains('member_ids', [myUid]);
+
+      if (!active || error || !data) return;
+
+      const list = data
+        .map((row) => mapGroupRow(row as Record<string, unknown>))
+        .sort((a, b) => b.lastMessageAtMs - a.lastMessageAtMs || a.name.localeCompare(b.name));
+
+      onChange(list);
+    } catch {
+      // Ignore transient network errors
+    }
+  }
+
+  let set = groupRefreshersByUid.get(myUid);
+  if (!set) {
+    set = new Set();
+    groupRefreshersByUid.set(myUid, set);
+  }
+  set.add(fetchGroups);
+
+  void fetchGroups();
+  const timer = window.setInterval(fetchGroups, 3000);
+
+  return () => {
+    active = false;
+    window.clearInterval(timer);
+    const currentSet = groupRefreshersByUid.get(myUid);
+    if (currentSet) {
+      currentSet.delete(fetchGroups);
+      if (currentSet.size === 0) groupRefreshersByUid.delete(myUid);
+    }
+  };
 }
 
-export async function createGroup(_params: {
+export async function createGroup(params: {
   name: string;
   creatorUid: string;
   memberUids: string[];
 }): Promise<GroupChat> {
-  throw new Error('Groups require Supabase tables setup.');
+  const cleanName = params.name.trim().slice(0, 40);
+  if (cleanName.length < 2) {
+    throw new Error('Group name must be at least 2 characters.');
+  }
+  const memberIds = Array.from(
+    new Set([params.creatorUid, ...params.memberUids.filter(Boolean)]),
+  ).slice(0, 30);
+  if (memberIds.length < 2) {
+    throw new Error('Select at least 1 friend to create a group.');
+  }
+
+  const groupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const avatarColor = pickAvatarColor(groupId);
+  const now = Date.now();
+  const isoNow = new Date(now).toISOString();
+
+  const { data, error } = await supabase
+    .from('groups')
+    .insert({
+      id: groupId,
+      name: cleanName,
+      avatar_color: avatarColor,
+      created_by: params.creatorUid,
+      member_ids: memberIds,
+      typing_uid: null,
+      typing_name: null,
+      typing_until: 0,
+      last_message_at: now,
+      created_at: isoNow,
+      updated_at: isoNow,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(error.message || 'Could not create group.');
+  }
+
+  const created = data
+    ? mapGroupRow(data as Record<string, unknown>)
+    : {
+        id: groupId,
+        name: cleanName,
+        avatarColor,
+        createdBy: params.creatorUid,
+        memberIds,
+        typingUid: null,
+        typingName: null,
+        typingUntilMs: 0,
+        lastMessageAtMs: now,
+        createdAt: now,
+      };
+
+  await refreshGroupListenersForUsers(memberIds);
+  return created;
 }
 
-export async function updateGroupMembers(_params: {
+export async function updateGroupMembers(params: {
   groupId: string;
   name: string;
   creatorUid: string;
   memberUids: string[];
-}): Promise<void> {}
+}): Promise<void> {
+  const cleanName = params.name.trim().slice(0, 40);
+  if (cleanName.length < 2) {
+    throw new Error('Group name must be at least 2 characters.');
+  }
+  const memberIds = Array.from(
+    new Set([params.creatorUid, ...params.memberUids.filter(Boolean)]),
+  ).slice(0, 30);
+  if (memberIds.length < 2) {
+    throw new Error('Group must have at least 2 members.');
+  }
 
-export async function leaveGroup(_groupId: string, _myUid: string, _currentMemberIds: string[]): Promise<void> {}
+  const { error } = await supabase
+    .from('groups')
+    .update({
+      name: cleanName,
+      member_ids: memberIds,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', params.groupId);
 
-export async function deleteGroup(_groupId: string): Promise<void> {}
+  if (error) {
+    throw new Error(error.message || 'Could not update group.');
+  }
 
-export async function updateGroupTypingCursor(_params: {
+  await refreshGroupListenersForUsers();
+}
+
+export async function leaveGroup(
+  groupId: string,
+  myUid: string,
+  currentMemberIds: string[],
+): Promise<void> {
+  const nextMembers = currentMemberIds.filter((id) => id !== myUid);
+  if (nextMembers.length < 2) {
+    throw new Error('Minimum 2 members required to keep a group active.');
+  }
+
+  const { error } = await supabase
+    .from('groups')
+    .update({
+      member_ids: nextMembers,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', groupId);
+
+  if (error) {
+    throw new Error(error.message || 'Could not leave group.');
+  }
+
+  await refreshGroupListenersForUsers();
+}
+
+export async function deleteGroup(groupId: string): Promise<void> {
+  await supabase.from('group_messages').delete().eq('group_id', groupId);
+  const { error } = await supabase.from('groups').delete().eq('id', groupId);
+  if (error) {
+    throw new Error(error.message || 'Could not delete group.');
+  }
+  await refreshGroupListenersForUsers();
+}
+
+export async function updateGroupTypingCursor(params: {
   groupId: string;
   myUid: string;
   displayName: string;
   typingUntilMs: number;
-}): Promise<void> {}
-
-export function subscribeGroupMessages(
-  _groupId: string,
-  _myUid: string,
-  _senderLookup: (senderId: string) => PublicUser | undefined,
-  _onMessages: (messages: ChatMessage[]) => void,
-): Unsubscribe {
-  return () => {};
+}): Promise<void> {
+  try {
+    const isTyping = params.typingUntilMs > 0;
+    await supabase
+      .from('groups')
+      .update({
+        typing_uid: isTyping ? params.myUid : null,
+        typing_name: isTyping ? params.displayName.slice(0, 40) : null,
+        typing_until: params.typingUntilMs,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', params.groupId);
+  } catch {
+    // Ignore transient typing cursor errors
+  }
 }
 
-export async function sendMessageToGroup(_params: {
+export function subscribeGroupMessages(
+  groupId: string,
+  _myUid: string,
+  senderLookup: (senderId: string) => PublicUser | undefined,
+  onMessages: (messages: ChatMessage[]) => void,
+): Unsubscribe {
+  if (!groupId) {
+    onMessages([]);
+    return () => {};
+  }
+
+  let active = true;
+
+  async function fetchGroupMsgs() {
+    try {
+      const { data, error } = await supabase
+        .from('group_messages')
+        .select('*')
+        .eq('group_id', groupId)
+        .order('created_at_ms', { ascending: true });
+
+      if (!active || error || !data) return;
+
+      const now = Date.now();
+      const list: ChatMessage[] = [];
+      for (const d of data) {
+        const expiresAtMs = typeof d.expires_at_ms === 'number' ? d.expires_at_ms : null;
+        if (expiresAtMs && expiresAtMs <= now) {
+          void supabase.from('group_messages').delete().eq('id', d.id);
+          continue;
+        }
+        const senderId = String(d.sender_id);
+        const sender = senderLookup(senderId);
+        const createdAtMs = Number(
+          d.created_at_ms || new Date(String(d.created_at)).getTime(),
+        );
+        const reactionsByUser =
+          d.reactions_by_user && typeof d.reactions_by_user === 'object'
+            ? (d.reactions_by_user as Record<string, string[]>)
+            : {};
+
+        const decoded = decodeMessageContent(String(d.content || ''));
+
+        list.push({
+          id: String(d.id),
+          roomId: groupId,
+          groupId,
+          memberIds: Array.isArray(d.member_ids) ? (d.member_ids as string[]) : [],
+          senderId,
+          senderName: sender?.username || 'user',
+          senderDisplayName: sender?.displayName || 'User',
+          senderColor: sender?.avatarColor || '#2563EB',
+          senderAvatarUrl: sender?.avatarUrl ?? null,
+          content: decoded.content,
+          imageUrl: typeof d.image_url === 'string' ? d.image_url : null,
+          audioUrl: typeof d.audio_url === 'string' ? d.audio_url : null,
+          audioDurationMs: typeof d.audio_duration_ms === 'number' ? d.audio_duration_ms : null,
+          replyToId: typeof d.reply_to_id === 'string' ? d.reply_to_id : null,
+          replyTo: (d.reply_to as ReplySnippet | null | undefined) ?? null,
+          expiresAt: expiresAtMs,
+          editedAt: decoded.editedAt,
+          stickerId: decoded.stickerId,
+          forwarded: decoded.forwarded,
+          pollId: decoded.pollId,
+          storyReply: decoded.storyReply,
+          reactionsByUser,
+          reactions: buildGroupReactionList(reactionsByUser),
+          createdAt: createdAtMs,
+        });
+      }
+      onMessages(list);
+    } catch {
+      // Ignore transient polling errors
+    }
+  }
+
+  let set = groupMessageRefreshersByGroupId.get(groupId);
+  if (!set) {
+    set = new Set();
+    groupMessageRefreshersByGroupId.set(groupId, set);
+  }
+  set.add(fetchGroupMsgs);
+
+  void fetchGroupMsgs();
+  const timer = window.setInterval(fetchGroupMsgs, 2000);
+
+  return () => {
+    active = false;
+    window.clearInterval(timer);
+    const currentSet = groupMessageRefreshersByGroupId.get(groupId);
+    if (currentSet) {
+      currentSet.delete(fetchGroupMsgs);
+      if (currentSet.size === 0) groupMessageRefreshersByGroupId.delete(groupId);
+    }
+  };
+}
+
+export async function sendMessageToGroup(params: {
   group: GroupChat;
   myUid: string;
   content: string;
@@ -1474,13 +2179,1025 @@ export async function sendMessageToGroup(_params: {
   audioDurationMs?: number | null;
   replyTo?: ReplySnippet | null;
   disappearAfterMs?: number | null;
-}): Promise<void> {}
+  stickerId?: string | null;
+  forwarded?: boolean;
+  pollId?: string | null;
+}): Promise<void> {
+  const trimmed = params.content.trim().slice(0, 1800);
+  if (!trimmed && !params.imageUrl && !params.audioUrl && !params.stickerId && !params.pollId) return;
+
+  const now = Date.now();
+  const isoNow = new Date(now).toISOString();
+  const messageId = `gmsg_${Math.random().toString(36).slice(2)}_${now}`;
+  const expiresAtMs =
+    params.disappearAfterMs && params.disappearAfterMs > 0
+      ? now + params.disappearAfterMs
+      : null;
+
+  const encodedContent = encodeMessageContent({
+    content: trimmed,
+    forwarded: params.forwarded,
+    stickerId: params.stickerId,
+    pollId: params.pollId,
+  });
+
+  const safeReply = params.replyTo
+    ? {
+        id: params.replyTo.id,
+        senderDisplayName: params.replyTo.senderDisplayName.slice(0, 40),
+        content: formatReadableMessagePreview(params.replyTo.content).slice(0, 300),
+        hasImage: Boolean(params.replyTo.hasImage),
+        hasAudio: Boolean(params.replyTo.hasAudio),
+      }
+    : null;
+
+  const { error: insertError } = await supabase.from('group_messages').insert({
+    id: messageId,
+    group_id: params.group.id,
+    member_ids: params.group.memberIds,
+    sender_id: params.myUid,
+    content: encodedContent,
+    image_url: params.imageUrl ?? null,
+    audio_url: params.audioUrl ?? null,
+    audio_duration_ms: params.audioDurationMs ?? null,
+    reply_to_id: safeReply?.id ?? null,
+    reply_to: safeReply,
+    expires_at_ms: expiresAtMs,
+    reactions_by_user: {},
+    created_at_ms: now,
+    created_at: isoNow,
+    updated_at: isoNow,
+  });
+
+  if (insertError) {
+    throw new Error(insertError.message || 'Could not send group message.');
+  }
+
+  await supabase
+    .from('groups')
+    .update({
+      last_message_at: now,
+      typing_uid: null,
+      typing_name: null,
+      typing_until: 0,
+      updated_at: isoNow,
+    })
+    .eq('id', params.group.id);
+
+  await Promise.all([
+    refreshGroupMessages(params.group.id),
+    refreshGroupListenersForUsers(params.group.memberIds),
+  ]);
+}
 
 export async function toggleGroupMessageReaction(
-  _groupId: string,
-  _message: ChatMessage,
-  _myUid: string,
-  _emoji: string,
-): Promise<void> {}
+  groupId: string,
+  message: ChatMessage,
+  myUid: string,
+  emoji: string,
+): Promise<void> {
+  if (!ALLOWED_REACTION_EMOJIS.includes(emoji as (typeof ALLOWED_REACTION_EMOJIS)[number])) {
+    return;
+  }
+  const currentMap: Record<string, string[]> = { ...(message.reactionsByUser ?? {}) };
+  const mine = Array.isArray(currentMap[myUid]) ? currentMap[myUid] : [];
+  const exists = mine.includes(emoji);
+  const nextMine = exists ? mine.filter((e) => e !== emoji) : [...mine, emoji].slice(0, 6);
+  if (nextMine.length === 0) {
+    delete currentMap[myUid];
+  } else {
+    currentMap[myUid] = nextMine;
+  }
 
-export async function deleteGroupMessage(_groupId: string, _messageId: string): Promise<void> {}
+  await supabase
+    .from('group_messages')
+    .update({
+      reactions_by_user: currentMap,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', message.id)
+    .eq('group_id', groupId);
+
+  await refreshGroupMessages(groupId);
+}
+
+export async function deleteGroupMessage(groupId: string, messageId: string): Promise<void> {
+  const { error } = await supabase
+    .from('group_messages')
+    .delete()
+    .eq('id', messageId)
+    .eq('group_id', groupId);
+
+  if (error) {
+    throw new Error(error.message || 'Could not unsend message.');
+  }
+  await refreshGroupMessages(groupId);
+}
+
+export async function editGroupMessage(params: {
+  groupId: string;
+  message: ChatMessage;
+  myUid: string;
+  newContent: string;
+}): Promise<void> {
+  if (params.message.senderId !== params.myUid) {
+    throw new Error('You can only edit your own messages.');
+  }
+  if (Date.now() - params.message.createdAt > 15 * 60 * 1000) {
+    throw new Error('Messages can only be edited within 15 minutes.');
+  }
+  const clean = params.newContent.trim().slice(0, 1800);
+  if (!clean) {
+    throw new Error('Message text cannot be empty.');
+  }
+  const encoded = encodeMessageContent({
+    content: clean,
+    forwarded: params.message.forwarded,
+    editedAt: Date.now(),
+  });
+  const { error } = await supabase
+    .from('group_messages')
+    .update({ content: encoded, updated_at: new Date().toISOString() })
+    .eq('id', params.message.id)
+    .eq('group_id', params.groupId)
+    .eq('sender_id', params.myUid);
+
+  if (error) {
+    throw new Error(error.message || 'Could not edit group message.');
+  }
+  await refreshGroupMessages(params.groupId);
+}
+
+export async function forwardMessageToTarget(params: {
+  myUid: string;
+  sourceMessage: ChatMessage;
+  targetRoom?: Room;
+  targetGroup?: GroupChat;
+}): Promise<void> {
+  if (params.sourceMessage.viewOnce) {
+    throw new Error('View-once snaps cannot be forwarded.');
+  }
+  if (params.sourceMessage.pollId) {
+    throw new Error('Interactive polls cannot be forwarded.');
+  }
+
+  const payload = {
+    myUid: params.myUid,
+    content: params.sourceMessage.content,
+    imageUrl: params.sourceMessage.imageUrl ?? null,
+    audioUrl: params.sourceMessage.audioUrl ?? null,
+    audioDurationMs: params.sourceMessage.audioDurationMs ?? null,
+    stickerId: params.sourceMessage.stickerId ?? null,
+    forwarded: true,
+  };
+
+  if (params.targetRoom) {
+    await sendMessageToRoom({
+      room: params.targetRoom,
+      ...payload,
+    });
+    return;
+  }
+  if (params.targetGroup) {
+    await sendMessageToGroup({
+      group: params.targetGroup,
+      ...payload,
+    });
+    return;
+  }
+  throw new Error('Select a friend or group to forward to.');
+}
+
+// ---------- 4b. Group Polls ----------
+
+export async function createGroupPoll(params: {
+  group: GroupChat;
+  myUid: string;
+  question: string;
+  options: string[];
+}): Promise<GroupPoll> {
+  const cleanQuestion = params.question.trim().slice(0, 180);
+  if (cleanQuestion.length < 2) {
+    throw new Error('Poll question must be at least 2 characters.');
+  }
+  const cleanOptions = params.options
+    .map((o) => o.trim().slice(0, 80))
+    .filter((o) => o.length > 0)
+    .slice(0, 5);
+  if (cleanOptions.length < 2) {
+    throw new Error('Provide at least 2 poll options.');
+  }
+
+  const pollId = `poll_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const now = Date.now();
+  const path = `groupPolls/${pollId}`;
+  try {
+    await setDoc(doc(db, 'groupPolls', pollId), {
+      id: pollId,
+      groupId: params.group.id,
+      creatorId: params.myUid,
+      memberIds: params.group.memberIds.slice(0, 30),
+      question: cleanQuestion,
+      options: cleanOptions,
+      votesByUser: {},
+      createdAtMs: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  await sendMessageToGroup({
+    group: params.group,
+    myUid: params.myUid,
+    content: cleanQuestion,
+    pollId,
+  });
+
+  return {
+    id: pollId,
+    groupId: params.group.id,
+    creatorId: params.myUid,
+    memberIds: params.group.memberIds,
+    question: cleanQuestion,
+    options: cleanOptions,
+    votesByUser: {},
+    createdAtMs: now,
+  };
+}
+
+export function subscribeGroupPolls(
+  groupId: string,
+  myUid: string,
+  onChange: (pollsById: Record<string, GroupPoll>) => void,
+): Unsubscribe {
+  if (!groupId || !myUid || auth.currentUser?.uid !== myUid) {
+    onChange({});
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'groupPolls'),
+    where('groupId', '==', groupId),
+    where('memberIds', 'array-contains', myUid),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const next: Record<string, GroupPoll> = {};
+      for (const d of snap.docs) {
+        const data = d.data();
+        next[d.id] = {
+          id: d.id,
+          groupId: String(data.groupId || groupId),
+          creatorId: String(data.creatorId || ''),
+          memberIds: Array.isArray(data.memberIds) ? (data.memberIds as string[]) : [],
+          question: String(data.question || ''),
+          options: Array.isArray(data.options) ? (data.options as string[]) : [],
+          votesByUser:
+            data.votesByUser && typeof data.votesByUser === 'object'
+              ? (data.votesByUser as Record<string, number>)
+              : {},
+          createdAtMs: Number(data.createdAtMs || Date.now()),
+        };
+      }
+      onChange(next);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'groupPolls');
+    },
+  );
+}
+
+export async function voteGroupPoll(
+  pollId: string,
+  myUid: string,
+  optionIndex: number,
+): Promise<void> {
+  if (!pollId || !myUid || auth.currentUser?.uid !== myUid) return;
+  const path = `groupPolls/${pollId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'groupPolls', pollId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data();
+      const options = Array.isArray(data.options) ? data.options : [];
+      if (optionIndex < 0 || optionIndex >= options.length) return;
+      const currentVotes =
+        data.votesByUser && typeof data.votesByUser === 'object'
+          ? { ...(data.votesByUser as Record<string, number>) }
+          : {};
+      if (currentVotes[myUid] === optionIndex) {
+        delete currentVotes[myUid];
+      } else {
+        currentVotes[myUid] = optionIndex;
+      }
+      tx.update(ref, {
+        votesByUser: currentVotes,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------- 5. Account Settings, Password & Preferences ----------
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  showActivityStatus: true,
+  sendReadReceipts: true,
+  showTypingIndicator: true,
+  allowFriendRequests: true,
+  defaultDisappear24h: false,
+  enterToSend: true,
+  soundEffects: true,
+  compactMode: false,
+  highContrastBubbles: false,
+  reducedMotion: false,
+  hideMessagePreview: false,
+  themeMode: 'light',
+  notificationTone: 'classic',
+  appLockEnabled: false,
+  appLockPinHash: null,
+  closeFriendIds: [],
+  lastSeenChangelogMs: 0,
+};
+
+export function getAccountAuthInfo(): {
+  email: string | null;
+  isPasswordAccount: boolean;
+  provider: 'password' | 'google' | 'unknown';
+} {
+  const user = auth.currentUser;
+  const email = user?.email ?? null;
+  const isSynthetic = Boolean(email?.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`));
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === 'password'),
+  );
+  const hasGoogleProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === 'google.com'),
+  );
+  if (isSynthetic || hasPasswordProvider) {
+    return { email, isPasswordAccount: true, provider: 'password' };
+  }
+  if (hasGoogleProvider) {
+    return { email, isPasswordAccount: false, provider: 'google' };
+  }
+  return { email, isPasswordAccount: false, provider: 'unknown' };
+}
+
+export async function updateAccountDetails(params: {
+  uid: string;
+  displayName: string;
+  bio: string;
+  avatarColor?: string;
+  username?: string;
+}): Promise<PublicUser> {
+  const trimmedName = params.displayName.trim();
+  const trimmedBio = params.bio.trim();
+  if (trimmedName.length < 2 || trimmedName.length > 32) {
+    throw new Error('Display name must be 2 to 32 characters.');
+  }
+  if (trimmedBio.length > 160) {
+    throw new Error('Bio must be 160 characters or fewer.');
+  }
+
+  const patch: Record<string, unknown> = {
+    display_name: trimmedName,
+    bio: trimmedBio,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (params.avatarColor && /^#[0-9A-Fa-f]{6}$/.test(params.avatarColor)) {
+    patch.avatar_color = params.avatarColor;
+  }
+
+  if (params.username !== undefined) {
+    const authInfo = getAccountAuthInfo();
+    const currentProfile = await fetchPublicUser(params.uid);
+    const check = validateUsernameInput(params.username);
+    if (!check.valid) {
+      throw new Error(check.error || 'Invalid username.');
+    }
+    if (currentProfile && check.clean.toLowerCase() !== currentProfile.username.toLowerCase()) {
+      if (authInfo.isPasswordAccount) {
+        throw new Error(
+          'Your @username is linked to your password login and cannot be renamed directly.',
+        );
+      }
+      const { data: existingUser } = await supabase
+        .from('public_users')
+        .select('id')
+        .eq('username_lower', check.clean.toLowerCase())
+        .maybeSingle();
+
+      if (existingUser && existingUser.id !== params.uid) {
+        throw new Error('That username is already taken. Try another one.');
+      }
+
+      patch.username = check.clean;
+      patch.username_lower = check.clean.toLowerCase();
+
+      try {
+        await supabase.from('usernames_claim').upsert({
+          username_lower: check.clean.toLowerCase(),
+          uid: params.uid,
+          username: check.clean,
+        });
+      } catch {
+        // Ignore claim table redundancy errors
+      }
+    }
+  }
+
+  const { error } = await supabase
+    .from('public_users')
+    .update(patch)
+    .eq('id', params.uid);
+
+  if (error) {
+    throw new Error(error.message || 'Could not update account details.');
+  }
+
+  if (auth.currentUser && auth.currentUser.uid === params.uid) {
+    await updateProfile(auth.currentUser, { displayName: trimmedName }).catch(() => {});
+  }
+
+  const updated = await fetchPublicUser(params.uid);
+  if (!updated) throw new Error('Profile not found.');
+  return updated;
+}
+
+export async function changeUserPassword(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('You must be signed in to change your password.');
+  }
+  const authInfo = getAccountAuthInfo();
+  if (!authInfo.isPasswordAccount) {
+    throw new Error(
+      'This account uses Google Sign-In. Manage your password in your Google Account settings.',
+    );
+  }
+  if (!params.currentPassword) {
+    throw new Error('Please enter your current password.');
+  }
+  if (params.newPassword.length < 6 || params.newPassword.length > 128) {
+    throw new Error('New password must be 6 to 128 characters.');
+  }
+  if (params.currentPassword === params.newPassword) {
+    throw new Error('New password must be different from your current password.');
+  }
+
+  try {
+    const credential = EmailAuthProvider.credential(user.email, params.currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, params.newPassword);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      code === 'auth/wrong-password' ||
+      code === 'auth/invalid-credential'
+    ) {
+      throw new Error('Current password is incorrect.');
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('Please choose a stronger password (at least 6 characters).');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many attempts. Please wait a moment and try again.');
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('Please sign out and sign back in before changing your password.');
+    }
+    throw new Error(err instanceof Error ? err.message : 'Could not change password.');
+  }
+}
+
+const USER_SETTINGS_STORAGE_KEY = 'forus_user_settings_v1';
+const LAST_THEME_MODE_KEY = 'forus_theme_mode_v1';
+
+export function readCachedThemeMode(uid?: string | null): ThemeMode {
+  try {
+    if (uid) {
+      const local = readLocalSettings(uid);
+      return local.themeMode === 'dark' ? 'dark' : 'light';
+    }
+    const stored = localStorage.getItem(LAST_THEME_MODE_KEY);
+    return stored === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export function readLocalSettings(myUid: string): UserSettings {
+  try {
+    const raw = localStorage.getItem(`${USER_SETTINGS_STORAGE_KEY}_${myUid}`);
+    if (!raw) return DEFAULT_USER_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    return {
+      ...DEFAULT_USER_SETTINGS,
+      ...parsed,
+      closeFriendIds: Array.isArray(parsed.closeFriendIds)
+        ? parsed.closeFriendIds.filter((x): x is string => typeof x === 'string').slice(0, 100)
+        : [],
+    };
+  } catch {
+    return DEFAULT_USER_SETTINGS;
+  }
+}
+
+function writeLocalSettings(myUid: string, settings: UserSettings) {
+  try {
+    const key = `${USER_SETTINGS_STORAGE_KEY}_${myUid}`;
+    localStorage.setItem(key, JSON.stringify(settings));
+    localStorage.setItem(LAST_THEME_MODE_KEY, settings.themeMode);
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function subscribeUserSettings(
+  myUid: string,
+  onChange: (settings: UserSettings) => void,
+): Unsubscribe {
+  if (!myUid) {
+    onChange(DEFAULT_USER_SETTINGS);
+    return () => {};
+  }
+
+  onChange(readLocalSettings(myUid));
+
+  const storageKey = `${USER_SETTINGS_STORAGE_KEY}_${myUid}`;
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === storageKey || e.key === null) {
+      onChange(readLocalSettings(myUid));
+    }
+  };
+  window.addEventListener('storage', onStorage);
+
+  let unsubSnapshot: Unsubscribe = () => {};
+  if (auth.currentUser?.uid === myUid) {
+    const settingsPath = `users/${myUid}/settings/preferences`;
+    const ref = doc(db, 'users', myUid, 'settings', 'preferences');
+    unsubSnapshot = onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Partial<UserSettings>;
+        const validTones: NotificationTone[] = ['classic', 'chime', 'pop', 'soft'];
+        const merged: UserSettings = {
+          showActivityStatus:
+            typeof data.showActivityStatus === 'boolean'
+              ? data.showActivityStatus
+              : DEFAULT_USER_SETTINGS.showActivityStatus,
+          sendReadReceipts:
+            typeof data.sendReadReceipts === 'boolean'
+              ? data.sendReadReceipts
+              : DEFAULT_USER_SETTINGS.sendReadReceipts,
+          showTypingIndicator:
+            typeof data.showTypingIndicator === 'boolean'
+              ? data.showTypingIndicator
+              : DEFAULT_USER_SETTINGS.showTypingIndicator,
+          allowFriendRequests:
+            typeof data.allowFriendRequests === 'boolean'
+              ? data.allowFriendRequests
+              : DEFAULT_USER_SETTINGS.allowFriendRequests,
+          defaultDisappear24h:
+            typeof data.defaultDisappear24h === 'boolean'
+              ? data.defaultDisappear24h
+              : DEFAULT_USER_SETTINGS.defaultDisappear24h,
+          enterToSend:
+            typeof data.enterToSend === 'boolean'
+              ? data.enterToSend
+              : DEFAULT_USER_SETTINGS.enterToSend,
+          soundEffects:
+            typeof data.soundEffects === 'boolean'
+              ? data.soundEffects
+              : DEFAULT_USER_SETTINGS.soundEffects,
+          compactMode:
+            typeof data.compactMode === 'boolean'
+              ? data.compactMode
+              : DEFAULT_USER_SETTINGS.compactMode,
+          highContrastBubbles:
+            typeof data.highContrastBubbles === 'boolean'
+              ? data.highContrastBubbles
+              : DEFAULT_USER_SETTINGS.highContrastBubbles,
+          reducedMotion:
+            typeof data.reducedMotion === 'boolean'
+              ? data.reducedMotion
+              : DEFAULT_USER_SETTINGS.reducedMotion,
+          hideMessagePreview:
+            typeof data.hideMessagePreview === 'boolean'
+              ? data.hideMessagePreview
+              : DEFAULT_USER_SETTINGS.hideMessagePreview,
+          themeMode: data.themeMode === 'dark' ? 'dark' : 'light',
+          notificationTone: validTones.includes(data.notificationTone as NotificationTone)
+            ? (data.notificationTone as NotificationTone)
+            : DEFAULT_USER_SETTINGS.notificationTone,
+          appLockEnabled:
+            typeof data.appLockEnabled === 'boolean'
+              ? data.appLockEnabled
+              : DEFAULT_USER_SETTINGS.appLockEnabled,
+          appLockPinHash:
+            typeof data.appLockPinHash === 'string' && data.appLockPinHash.length <= 128
+              ? data.appLockPinHash
+              : null,
+          closeFriendIds: Array.isArray(data.closeFriendIds)
+            ? data.closeFriendIds.filter((id): id is string => typeof id === 'string').slice(0, 100)
+            : [],
+          lastSeenChangelogMs:
+            typeof data.lastSeenChangelogMs === 'number' && data.lastSeenChangelogMs >= 0
+              ? data.lastSeenChangelogMs
+              : 0,
+        };
+        writeLocalSettings(myUid, merged);
+        onChange(merged);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, settingsPath);
+      },
+    );
+  }
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    unsubSnapshot();
+  };
+}
+
+export async function updateUserSettings(
+  myUid: string,
+  patch: Partial<UserSettings>,
+): Promise<UserSettings> {
+  const current = readLocalSettings(myUid);
+  const next: UserSettings = {
+    ...current,
+    ...patch,
+    closeFriendIds: Array.isArray(patch.closeFriendIds ?? current.closeFriendIds)
+      ? (patch.closeFriendIds ?? current.closeFriendIds).slice(0, 100)
+      : [],
+  };
+  writeLocalSettings(myUid, next);
+
+  if (auth.currentUser?.uid === myUid) {
+    const settingsPath = `users/${myUid}/settings/preferences`;
+    try {
+      await setDoc(doc(db, 'users', myUid, 'settings', 'preferences'), {
+        ...next,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, settingsPath);
+    }
+  }
+  return next;
+}
+
+// ---------- 6. User Feedback & Developer Feedback Inbox ----------
+
+function mapFeedbackSnapshot(id: string, d: Record<string, unknown>): FeedbackItem {
+  return {
+    id,
+    authorId: String(d.authorId || ''),
+    authorUsername: String(d.authorUsername || 'user'),
+    authorDisplayName: String(d.authorDisplayName || 'User'),
+    authorAvatarColor: String(d.authorAvatarColor || '#2563EB'),
+    category: (d.category as FeedbackCategory) || 'general',
+    rating: Number(d.rating || 5),
+    message: String(d.message || ''),
+    deviceInfo: typeof d.deviceInfo === 'string' ? d.deviceInfo : null,
+    status: (d.status as FeedbackStatus) || 'open',
+    developerNote: typeof d.developerNote === 'string' ? d.developerNote : null,
+    createdAtMs: Number(d.createdAtMs || Date.now()),
+  };
+}
+
+export async function submitFeedback(params: {
+  author: PublicUser;
+  category: FeedbackCategory;
+  rating: number;
+  message: string;
+}): Promise<FeedbackItem> {
+  const trimmed = params.message.trim().slice(0, 1500);
+  if (trimmed.length < 5) {
+    throw new Error('Please write at least 5 characters of feedback.');
+  }
+  const safeRating = Math.max(1, Math.min(5, Math.round(params.rating)));
+  const feedbackId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const now = Date.now();
+  const deviceSummary =
+    typeof navigator !== 'undefined'
+      ? `${navigator.platform || 'Web'} · ${window.innerWidth}x${window.innerHeight}`.slice(0, 180)
+      : 'Web';
+
+  const path = `feedbacks/${feedbackId}`;
+  try {
+    await setDoc(doc(db, 'feedbacks', feedbackId), {
+      id: feedbackId,
+      authorId: params.author.id,
+      authorUsername: params.author.username,
+      authorDisplayName: params.author.displayName.slice(0, 40) || params.author.username,
+      authorAvatarColor: /^#[0-9A-Fa-f]{6}$/.test(params.author.avatarColor)
+        ? params.author.avatarColor
+        : '#2563EB',
+      category: params.category,
+      rating: safeRating,
+      message: trimmed,
+      deviceInfo: deviceSummary,
+      status: 'open',
+      developerNote: '',
+      createdAtMs: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return {
+    id: feedbackId,
+    authorId: params.author.id,
+    authorUsername: params.author.username,
+    authorDisplayName: params.author.displayName,
+    authorAvatarColor: params.author.avatarColor,
+    category: params.category,
+    rating: safeRating,
+    message: trimmed,
+    deviceInfo: deviceSummary,
+    status: 'open',
+    developerNote: '',
+    createdAtMs: now,
+  };
+}
+
+export function subscribeMyFeedbacks(
+  myUid: string,
+  onChange: (items: FeedbackItem[]) => void,
+): Unsubscribe {
+  if (!myUid || auth.currentUser?.uid !== myUid) {
+    onChange([]);
+    return () => {};
+  }
+
+  const q = query(collection(db, 'feedbacks'), where('authorId', '==', myUid));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapFeedbackSnapshot(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(list);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'feedbacks');
+    },
+  );
+}
+
+export function subscribeAllFeedbacksForDeveloper(
+  onChange: (items: FeedbackItem[]) => void,
+): Unsubscribe {
+  if (!auth.currentUser) {
+    onChange([]);
+    return () => {};
+  }
+
+  const col = collection(db, 'feedbacks');
+  return onSnapshot(
+    col,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapFeedbackSnapshot(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(list);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'feedbacks');
+    },
+  );
+}
+
+export async function updateFeedbackStatus(params: {
+  feedbackId: string;
+  status: FeedbackStatus;
+  developerNote?: string;
+}): Promise<void> {
+  const path = `feedbacks/${params.feedbackId}`;
+  try {
+    await updateDoc(doc(db, 'feedbacks', params.feedbackId), {
+      status: params.status,
+      developerNote: (params.developerNote ?? '').trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFeedbackItem(feedbackId: string): Promise<void> {
+  const path = `feedbacks/${feedbackId}`;
+  try {
+    await deleteDoc(doc(db, 'feedbacks', feedbackId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ---------- 7. Developer User Moderation & App Changelogs ----------
+
+const MODERATION_CACHE_KEY = 'forus_user_moderation_cache_v1';
+
+function getCachedModeration(): Record<string, UserModerationRecord> {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(MODERATION_CACHE_KEY) : null;
+    return raw ? (JSON.parse(raw) as Record<string, UserModerationRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCachedModeration(records: Record<string, UserModerationRecord>) {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(MODERATION_CACHE_KEY, JSON.stringify(records));
+    }
+  } catch {}
+}
+
+const moderationListeners = new Set<(records: Record<string, UserModerationRecord>) => void>();
+let cachedModerationState: Record<string, UserModerationRecord> = getCachedModeration();
+
+export function subscribeAllModerationRecords(
+  onChange: (recordsByUid: Record<string, UserModerationRecord>) => void,
+): Unsubscribe {
+  onChange(cachedModerationState);
+  moderationListeners.add(onChange);
+
+  if (!auth.currentUser) {
+    return () => {
+      moderationListeners.delete(onChange);
+    };
+  }
+
+  const q = collection(db, 'userModeration');
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      const next: Record<string, UserModerationRecord> = { ...cachedModerationState };
+      for (const d of snap.docs) {
+        const data = d.data();
+        next[d.id] = {
+          uid: String(data.uid || d.id),
+          suspended: Boolean(data.suspended),
+          verifiedOverride: Boolean(data.verifiedOverride),
+          reason: typeof data.reason === 'string' ? data.reason : '',
+          updatedAtMs: Number(data.updatedAtMs || Date.now()),
+        };
+      }
+      cachedModerationState = next;
+      saveCachedModeration(next);
+      for (const listener of moderationListeners) {
+        listener(next);
+      }
+    },
+    (err) => {
+      console.warn('userModeration onSnapshot warning, retaining cached state:', err);
+      onChange(cachedModerationState);
+    },
+  );
+
+  return () => {
+    moderationListeners.delete(onChange);
+    unsub();
+  };
+}
+
+export async function setUserModeration(params: {
+  uid: string;
+  suspended: boolean;
+  verifiedOverride: boolean;
+  reason?: string;
+}): Promise<void> {
+  const path = `userModeration/${params.uid}`;
+  const now = Date.now();
+  const nextRecord: UserModerationRecord = {
+    uid: params.uid,
+    suspended: Boolean(params.suspended),
+    verifiedOverride: Boolean(params.verifiedOverride),
+    reason: (params.reason ?? '').trim().slice(0, 300),
+    updatedAtMs: now,
+  };
+
+  cachedModerationState = {
+    ...cachedModerationState,
+    [params.uid]: nextRecord,
+  };
+  saveCachedModeration(cachedModerationState);
+  for (const listener of moderationListeners) {
+    listener(cachedModerationState);
+  }
+
+  try {
+    await setDoc(doc(db, 'userModeration', params.uid), {
+      uid: params.uid,
+      suspended: Boolean(params.suspended),
+      verifiedOverride: Boolean(params.verifiedOverride),
+      reason: (params.reason ?? '').trim().slice(0, 300),
+      updatedAtMs: now,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeChangelogs(
+  onChange: (items: ChangelogItem[]) => void,
+): Unsubscribe {
+  if (!auth.currentUser) {
+    onChange([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'changelogs'), where('createdAtMs', '>', 0));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ChangelogItem[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            version: String(data.version || 'v1.0'),
+            title: String(data.title || 'Update'),
+            summary: String(data.summary || ''),
+            authorUsername: String(data.authorUsername || 'hmxerr'),
+            createdAtMs: Number(data.createdAtMs || Date.now()),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(list);
+    },
+    () => {
+      onChange([]);
+    },
+  );
+}
+
+export async function publishChangelog(params: {
+  version: string;
+  title: string;
+  summary: string;
+  authorUsername: string;
+}): Promise<ChangelogItem> {
+  const version = params.version.trim().slice(0, 32);
+  const title = params.title.trim().slice(0, 80);
+  const summary = params.summary.trim().slice(0, 1200);
+  if (!version || title.length < 2 || summary.length < 5) {
+    throw new Error('Version, title, and summary are required.');
+  }
+  const id = `chg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const now = Date.now();
+  const path = `changelogs/${id}`;
+  try {
+    await setDoc(doc(db, 'changelogs', id), {
+      id,
+      version,
+      title,
+      summary,
+      authorUsername: params.authorUsername,
+      createdAtMs: now,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+  return {
+    id,
+    version,
+    title,
+    summary,
+    authorUsername: params.authorUsername,
+    createdAtMs: now,
+  };
+}
+
+export async function deleteChangelog(changelogId: string): Promise<void> {
+  const path = `changelogs/${changelogId}`;
+  try {
+    await deleteDoc(doc(db, 'changelogs', changelogId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+
