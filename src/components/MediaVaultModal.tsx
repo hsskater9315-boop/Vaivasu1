@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ExternalLink, Image as ImageIcon, Link2, Mic, X } from 'lucide-react';
 import type { ChatMessage } from '../types/chat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from '../utils/iosMotion';
 import { extractSafeLinks } from '../utils/messageFormat';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
@@ -54,8 +61,25 @@ export function MediaVaultModal({
   }, [messages]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={IOS_BACKDROP_TRANSITION}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shared media vault"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 24 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 18 }}
+        transition={IOS_SPRING_SHEET}
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88dvh] sm:max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div>
             <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
@@ -67,7 +91,7 @@ export function MediaVaultModal({
             type="button"
             onClick={onClose}
             aria-label="Close shared media vault"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="ios-press rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -77,42 +101,71 @@ export function MediaVaultModal({
           <button
             type="button"
             onClick={() => setTab('photos')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`relative z-10 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ios-press ${
               tab === 'photos'
-                ? 'bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                ? 'text-[#FFEC1F] dark:text-slate-950'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
+            {tab === 'photos' && (
+              <motion.span
+                layoutId="vault-tab-pill"
+                transition={IOS_SPRING_SNAPPY}
+                className="absolute inset-0 -z-10 rounded-xl bg-slate-900 dark:bg-[#FFEC1F]"
+              />
+            )}
             <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
             Photos ({photos.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('voice')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`relative z-10 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ios-press ${
               tab === 'voice'
-                ? 'bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                ? 'text-[#FFEC1F] dark:text-slate-950'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
+            {tab === 'voice' && (
+              <motion.span
+                layoutId="vault-tab-pill"
+                transition={IOS_SPRING_SNAPPY}
+                className="absolute inset-0 -z-10 rounded-xl bg-slate-900 dark:bg-[#FFEC1F]"
+              />
+            )}
             <Mic className="h-3.5 w-3.5" aria-hidden="true" />
             Voice Notes ({voiceNotes.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('links')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`relative z-10 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ios-press ${
               tab === 'links'
-                ? 'bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
+                ? 'text-[#FFEC1F] dark:text-slate-950'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
+            {tab === 'links' && (
+              <motion.span
+                layoutId="vault-tab-pill"
+                transition={IOS_SPRING_SNAPPY}
+                className="absolute inset-0 -z-10 rounded-xl bg-slate-900 dark:bg-[#FFEC1F]"
+              />
+            )}
             <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
             Links ({links.length})
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="ios-scroll flex-1 overflow-y-auto p-5">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: IOS_EASE }}
+            >
           {tab === 'photos' && (
             <>
               {photos.length === 0 ? (
@@ -207,8 +260,10 @@ export function MediaVaultModal({
               )}
             </>
           )}
+            </motion.div>
+          </AnimatePresence>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

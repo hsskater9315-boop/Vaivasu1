@@ -13,6 +13,11 @@ import type {
   UserSearchResult,
 } from '../types/chat';
 import { Avatar, isUserVerified, VerifiedBadge } from './Avatar';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_SPRING_BUBBLE,
+  IOS_SPRING_SHEET,
+} from '../utils/iosMotion';
 
 interface AddFriendModalProps {
   open: boolean;
@@ -196,19 +201,19 @@ export function AddFriendModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs px-4"
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:px-4"
           onClick={onClose}
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-friend-title"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            initial={{ opacity: 0, scale: 0.95, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            exit={{ opacity: 0, scale: 0.96, y: 18 }}
+            transition={IOS_SPRING_SHEET}
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-4">
@@ -278,7 +283,7 @@ export function AddFriendModal({
               </p>
             )}
 
-            <div className="mt-4 max-h-72 overflow-y-auto">
+            <div className="ios-scroll mt-4 max-h-72 overflow-y-auto">
               {query.trim().replace(/^@+/, '').length < 2 ? (
                 <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                   Type at least 2 characters of a username or paste a user ID.
@@ -297,9 +302,9 @@ export function AddFriendModal({
                     return (
                       <motion.li
                         key={item.user.id}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.16, delay: Math.min(idx * 0.03, 0.18) }}
+                        initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={{ ...IOS_SPRING_BUBBLE, delay: Math.min(idx * 0.025, 0.14) }}
                         className="flex items-center justify-between gap-3 py-2.5"
                       >
                         <button

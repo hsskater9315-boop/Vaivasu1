@@ -1,5 +1,7 @@
+import { motion } from 'motion/react';
 import { ExternalLink, Globe, Sparkles, X } from 'lucide-react';
 import type { ChangelogItem } from '../types/chat';
+import { IOS_BACKDROP_TRANSITION, IOS_SPRING_SHEET } from '../utils/iosMotion';
 import { extractSafeLinks } from '../utils/messageFormat';
 
 export function LinkPreviewList({ text, isOwn }: { text: string; isOwn: boolean }) {
@@ -41,8 +43,25 @@ interface ChangelogModalProps {
 
 export function ChangelogModal({ changelogs, onClose }: ChangelogModalProps) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={IOS_BACKDROP_TRANSITION}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="What's new in ForUs"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 24 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 18 }}
+        transition={IOS_SPRING_SHEET}
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88dvh] sm:max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
@@ -59,13 +78,13 @@ export function ChangelogModal({ changelogs, onClose }: ChangelogModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close release notes"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="ios-press rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto p-5">
+        <div className="ios-scroll flex-1 space-y-3 overflow-y-auto p-5">
           {changelogs.length === 0 ? (
             <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
               No release notes published yet. Check back soon!
@@ -94,7 +113,7 @@ export function ChangelogModal({ changelogs, onClose }: ChangelogModalProps) {
             ))
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

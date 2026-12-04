@@ -3,9 +3,14 @@ import {
   deleteUser,
   EmailAuthProvider,
   reauthenticateWithCredential,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  updateEmail,
   updatePassword,
   updateProfile,
+  verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import {
   collection,
@@ -128,6 +133,22 @@ export function usernameToSyntheticEmail(rawUsername: string): string {
   return `${check.clean.toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
 }
 
+export function isSyntheticEmail(email?: string | null): boolean {
+  return Boolean(email && email.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`));
+}
+
+export function isValidEmailAddress(rawEmail: string): boolean {
+  const trimmed = rawEmail.trim();
+  return trimmed.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+}
+
+export function maskEmailAddress(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return email;
+  if (local.length <= 2) return `${local[0] || '*'}*@${domain}`;
+  return `${local[0]}${'*'.repeat(Math.min(5, local.length - 2))}${local[local.length - 1]}@${domain}`;
+}
+
 export function formatFirebaseAuthError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -139,7 +160,10 @@ export function formatFirebaseAuthError(error: unknown): string {
     return 'Enable Email/Password sign-in in Firebase Console (Authentication -> Sign-in method) to use username & password login.';
   }
   if (code === 'auth/email-already-in-use' || msg.includes('email-already-in-use')) {
-    return 'That username is already registered. Try logging in instead.';
+    return 'That username or email is already registered. Try logging in instead.';
+  }
+  if (code === 'auth/invalid-email' || msg.includes('invalid-email')) {
+    return 'Please enter a valid email address.';
   }
   if (
     code === 'auth/invalid-credential' ||
@@ -147,7 +171,7 @@ export function formatFirebaseAuthError(error: unknown): string {
     code === 'auth/user-not-found' ||
     msg.includes('invalid-credential')
   ) {
-    return 'Invalid username or password. If you signed up with Google, use Continue with Google below.';
+    return 'Invalid username/email or password. If you signed up with Google, use Continue with Google below.';
   }
   if (code === 'auth/weak-password' || msg.includes('weak-password')) {
     return 'Password must be at least 6 characters.';
@@ -166,17 +190,8 @@ export function formatFirebaseAuthError(error: unknown): string {
 
 export function isDeveloperUser(identifier?: string | null): boolean {
   if (!identifier) return false;
-  const s = String(identifier).toLowerCase();
-  return (
-    s.includes('hsskater9315@gmail.com') ||
-    s.includes('himanshu') ||
-    s.includes('hmxerr') ||
-    s.includes('hsskater') ||
-    s === 'himanshu' ||
-    s === 'hmxerr' ||
-    s === 'hsskater' ||
-    s === 'hsskater9315'
-  );
+  const s = String(identifier).trim().toLowerCase().replace(/^@+/, '');
+  return s === 'hmxerr' || s === `hmxerr@${SYNTHETIC_EMAIL_DOMAIN}`;
 }
 
 function mapPublicUserRow(data: Record<string, unknown>): PublicUser {
@@ -184,14 +199,17 @@ function mapPublicUserRow(data: Record<string, unknown>): PublicUser {
   const isOnline = Boolean(data.online) && Date.now() - lastSeenAtMs < 2 * 60 * 1000;
   const username = String(data.username || '');
   const id = String(data.id || '');
-  const isDev = isDeveloperUser(username) || isDeveloperUser(id);
+  const isDev = isDeveloperUser(username);
+  const rawBio = typeof data.bio === 'string' ? data.bio : '';
+  const cleanBio =
+    !isDev && rawBio === 'Official Creator & Lead Developer of ForUs 🛡️' ? '' : rawBio;
   return {
     id,
     username,
     displayName: String(data.display_name || username || 'User'),
     avatarColor: String(data.avatar_color || '#2563EB'),
     avatarUrl: typeof data.avatar_url === 'string' ? data.avatar_url : null,
-    bio: typeof data.bio === 'string' ? data.bio : '',
+    bio: cleanBio,
     statusNote: typeof data.status_note === 'string' ? data.status_note : '',
     statusNoteExpiresAtMs: Number(data.status_note_expires_at || 0),
     friendsCount: Number(data.friends_count || 0),
@@ -276,7 +294,13 @@ export async function claimUsernameAndCreateProfile(params: {
     // Ignore usernames_claim permission/redundancy issues
   }
 
-  const isDev = isDeveloperUser(username) || isDeveloperUser(params.email) || isDeveloperUser(params.uid);
+  void syncFirestoreIdentityRecords({
+    uid: params.uid,
+    username,
+    email: params.email,
+  });
+
+  const isDev = isDeveloperUser(username);
   const profileRow = {
     id: params.uid,
     username,
@@ -297,12 +321,12 @@ export async function claimUsernameAndCreateProfile(params: {
     throw new Error(error.message);
   }
 
-  // Auto-connect developer account for new users so developer appears in every user's chat feed
+  // Auto-connect developer account (hmxerr) for new users
   try {
     const { data: devRows } = await supabase
       .from('public_users')
       .select('*')
-      .or('username_lower.eq.himanshu,username_lower.eq.hmxerr');
+      .eq('username_lower', 'hmxerr');
 
     if (devRows && devRows.length > 0) {
       for (const devRow of devRows) {
@@ -357,7 +381,7 @@ export async function ensureDeveloperChatForUser(myUid: string): Promise<void> {
     const { data: devUser } = await supabase
       .from('public_users')
       .select('*')
-      .or('username_lower.eq.hmxerr,username_lower.eq.himanshu')
+      .eq('username_lower', 'hmxerr')
       .maybeSingle();
 
     if (!devUser || devUser.id === myUid) return;
@@ -410,11 +434,75 @@ export async function ensureDeveloperChatForUser(myUid: string): Promise<void> {
   }
 }
 
+export async function syncFirestoreIdentityRecords(params: {
+  uid: string;
+  username: string;
+  email: string;
+}): Promise<void> {
+  const usernameLower = params.username.trim().replace(/^@+/, '').toLowerCase();
+  if (!params.uid || !usernameLower) return;
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+
+  try {
+    const userRef = doc(db, 'users', params.uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      if (userSnap.data()?.email !== cleanEmail) {
+        await updateDoc(userRef, { email: cleanEmail });
+      }
+    } else {
+      await setDoc(userRef, {
+        uid: params.uid,
+        username: params.username,
+        email: cleanEmail,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking identity sync
+  }
+
+  try {
+    const claimRef = doc(db, 'usernames', usernameLower);
+    const claimSnap = await getDoc(claimRef);
+    if (claimSnap.exists()) {
+      if (claimSnap.data()?.uid === params.uid && claimSnap.data()?.email !== cleanEmail) {
+        await updateDoc(claimRef, { email: cleanEmail });
+      }
+    } else {
+      await setDoc(claimRef, {
+        uid: params.uid,
+        username: params.username,
+        email: cleanEmail,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking username claim sync
+  }
+}
+
+async function resolveLoginEmailForUsername(cleanUsername: string): Promise<string | null> {
+  const lower = cleanUsername.trim().replace(/^@+/, '').toLowerCase();
+  if (!lower) return null;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', lower));
+    if (snap.exists()) {
+      const email = String(snap.data()?.email || '').trim().toLowerCase();
+      if (email) return email;
+    }
+  } catch {
+    // Ignore lookup failure and fall back to synthetic email
+  }
+  return null;
+}
+
 export async function registerWithUsernamePassword(params: {
   username: string;
   password: string;
   displayName?: string;
-}): Promise<PublicUser> {
+  email?: string;
+}): Promise<{ user: PublicUser; verificationSent: boolean; emailUsed: string }> {
   const check = validateUsernameInput(params.username);
   if (!check.valid) {
     throw new Error(check.error || 'Invalid username.');
@@ -427,16 +515,42 @@ export async function registerWithUsernamePassword(params: {
     throw new Error('Display name must be at least 2 characters.');
   }
 
-  const syntheticEmail = `${check.clean.toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
-  const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, params.password);
+  const rawOptionalEmail = (params.email || '').trim().toLowerCase();
+  if (rawOptionalEmail) {
+    if (!isValidEmailAddress(rawOptionalEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (isSyntheticEmail(rawOptionalEmail)) {
+      throw new Error('Please enter a personal email address (or leave Email blank).');
+    }
+  }
+
+  const available = await isUsernameAvailable(check.clean);
+  if (!available) {
+    throw new Error('That username is already taken. Try another one.');
+  }
+
+  const emailToUse = rawOptionalEmail || `${check.clean.toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
+  const cred = await createUserWithEmailAndPassword(auth, emailToUse, params.password);
+
+  let verificationSent = false;
+  if (rawOptionalEmail) {
+    try {
+      await sendEmailVerification(cred.user);
+      verificationSent = true;
+    } catch {
+      verificationSent = false;
+    }
+  }
 
   try {
-    return await claimUsernameAndCreateProfile({
+    const user = await claimUsernameAndCreateProfile({
       uid: cred.user.uid,
-      email: syntheticEmail,
+      email: emailToUse,
       displayName: cleanDisplay || check.clean,
       username: check.clean,
     });
+    return { user, verificationSent, emailUsed: emailToUse };
   } catch (error) {
     await deleteUser(cred.user).catch(() => {});
     throw error;
@@ -444,28 +558,122 @@ export async function registerWithUsernamePassword(params: {
 }
 
 export async function loginWithUsernamePassword(params: {
-  username: string;
+  identifier?: string;
+  username?: string;
   password: string;
 }): Promise<PublicUser | null> {
-  const check = validateUsernameInput(params.username);
-  if (!check.valid) {
-    throw new Error(check.error || 'Invalid username.');
+  const rawIdentifier = (params.identifier ?? params.username ?? '').trim();
+  if (!rawIdentifier) {
+    throw new Error('Please enter your username or email.');
   }
   if (!params.password) {
     throw new Error('Please enter your password.');
   }
 
+  if (rawIdentifier.includes('@')) {
+    const cleanEmail = rawIdentifier.toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const cred = await signInWithEmailAndPassword(auth, cleanEmail, params.password);
+    const existing = await fetchPublicUser(cred.user.uid);
+    if (existing) {
+      void syncFirestoreIdentityRecords({
+        uid: cred.user.uid,
+        username: existing.username,
+        email: cred.user.email || cleanEmail,
+      });
+      return existing;
+    }
+    const fallbackUsername = suggestUsername(cred.user.displayName, cleanEmail);
+    return await claimUsernameAndCreateProfile({
+      uid: cred.user.uid,
+      email: cleanEmail,
+      displayName: cred.user.displayName || fallbackUsername,
+      username: fallbackUsername,
+    });
+  }
+
+  const check = validateUsernameInput(rawIdentifier);
+  if (!check.valid) {
+    throw new Error(check.error || 'Invalid username.');
+  }
+
   const syntheticEmail = `${check.clean.toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
-  const cred = await signInWithEmailAndPassword(auth, syntheticEmail, params.password);
+  const mappedEmail = await resolveLoginEmailForUsername(check.clean);
+  const primaryEmail = mappedEmail || syntheticEmail;
+
+  let cred;
+  try {
+    cred = await signInWithEmailAndPassword(auth, primaryEmail, params.password);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      mappedEmail &&
+      mappedEmail !== syntheticEmail &&
+      (code === 'auth/user-not-found' || code === 'auth/invalid-credential')
+    ) {
+      cred = await signInWithEmailAndPassword(auth, syntheticEmail, params.password);
+    } else {
+      throw err;
+    }
+  }
+
   const existing = await fetchPublicUser(cred.user.uid);
-  if (existing) return existing;
+  if (existing) {
+    void syncFirestoreIdentityRecords({
+      uid: cred.user.uid,
+      username: existing.username,
+      email: cred.user.email || primaryEmail,
+    });
+    return existing;
+  }
 
   return await claimUsernameAndCreateProfile({
     uid: cred.user.uid,
-    email: syntheticEmail,
+    email: cred.user.email || primaryEmail,
     displayName: check.clean,
     username: check.clean,
   });
+}
+
+export async function sendUserPasswordReset(rawIdentifier: string): Promise<{ maskedEmail: string }> {
+  const trimmed = rawIdentifier.trim();
+  if (!trimmed) {
+    throw new Error('Please enter your email address or @username.');
+  }
+
+  if (trimmed.includes('@')) {
+    const cleanEmail = trimmed.toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (isSyntheticEmail(cleanEmail)) {
+      throw new Error(
+        'That account does not have a recovery email linked yet. Log in and add an email in Settings.',
+      );
+    }
+    await sendPasswordResetEmail(auth, cleanEmail);
+    return { maskedEmail: maskEmailAddress(cleanEmail) };
+  }
+
+  const check = validateUsernameInput(trimmed);
+  if (!check.valid) {
+    throw new Error(check.error || 'Invalid username.');
+  }
+
+  const linkedEmail = await resolveLoginEmailForUsername(check.clean);
+  if (!linkedEmail || isSyntheticEmail(linkedEmail)) {
+    throw new Error(
+      `No recovery email is linked to @${check.clean}. Log in with your password and add an email in Settings.`,
+    );
+  }
+
+  await sendPasswordResetEmail(auth, linkedEmail);
+  return { maskedEmail: maskEmailAddress(linkedEmail) };
 }
 
 export function subscribePublicUser(
@@ -2517,7 +2725,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   highContrastBubbles: false,
   reducedMotion: false,
   hideMessagePreview: false,
-  themeMode: 'light',
+  themeMode: 'dark',
   notificationTone: 'classic',
   appLockEnabled: false,
   appLockPinHash: null,
@@ -2527,12 +2735,15 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
 
 export function getAccountAuthInfo(): {
   email: string | null;
+  isSynthetic: boolean;
+  isEmailVerified: boolean;
   isPasswordAccount: boolean;
   provider: 'password' | 'google' | 'unknown';
 } {
   const user = auth.currentUser;
   const email = user?.email ?? null;
-  const isSynthetic = Boolean(email?.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`));
+  const isSynthetic = isSyntheticEmail(email);
+  const isEmailVerified = Boolean(!isSynthetic && user?.emailVerified);
   const hasPasswordProvider = Boolean(
     user?.providerData?.some((p) => p.providerId === 'password'),
   );
@@ -2540,12 +2751,131 @@ export function getAccountAuthInfo(): {
     user?.providerData?.some((p) => p.providerId === 'google.com'),
   );
   if (isSynthetic || hasPasswordProvider) {
-    return { email, isPasswordAccount: true, provider: 'password' };
+    return { email, isSynthetic, isEmailVerified, isPasswordAccount: true, provider: 'password' };
   }
   if (hasGoogleProvider) {
-    return { email, isPasswordAccount: false, provider: 'google' };
+    return { email, isSynthetic, isEmailVerified, isPasswordAccount: false, provider: 'google' };
   }
-  return { email, isPasswordAccount: false, provider: 'unknown' };
+  return { email, isSynthetic, isEmailVerified, isPasswordAccount: false, provider: 'unknown' };
+}
+
+export async function linkOrUpdateAccountEmail(params: {
+  uid: string;
+  username: string;
+  newEmail: string;
+  currentPassword?: string;
+}): Promise<{
+  status: 'linked_and_verification_sent' | 'pending_verification_to_apply';
+  email: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('You must be signed in to manage your email.');
+  }
+  const authInfo = getAccountAuthInfo();
+  if (!authInfo.isPasswordAccount) {
+    throw new Error('Your Google account email is managed directly by Google.');
+  }
+
+  const cleanEmail = params.newEmail.trim().toLowerCase();
+  if (!isValidEmailAddress(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (isSyntheticEmail(cleanEmail)) {
+    throw new Error('Please enter a real personal email address.');
+  }
+  if (cleanEmail === user.email.toLowerCase()) {
+    throw new Error('That email is already linked to your account.');
+  }
+
+  try {
+    if (params.currentPassword) {
+      const credential = EmailAuthProvider.credential(user.email, params.currentPassword);
+      await reauthenticateWithCredential(user, credential);
+    }
+
+    try {
+      await updateEmail(user, cleanEmail);
+      await sendEmailVerification(user).catch(() => {});
+      await syncFirestoreIdentityRecords({
+        uid: params.uid,
+        username: params.username,
+        email: cleanEmail,
+      });
+      return { status: 'linked_and_verification_sent', email: cleanEmail };
+    } catch (updateErr) {
+      const updateCode =
+        typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code || '')
+          : '';
+      if (updateCode === 'auth/operation-not-allowed') {
+        await verifyBeforeUpdateEmail(user, cleanEmail);
+        return { status: 'pending_verification_to_apply', email: cleanEmail };
+      }
+      throw updateErr;
+    }
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('Current password is incorrect.');
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('Please enter your current password to confirm this change.');
+    }
+    if (code === 'auth/email-already-in-use') {
+      throw new Error('That email is already linked to another ForUs account.');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many attempts. Please wait a moment and try again.');
+    }
+    throw err instanceof Error ? err : new Error('Could not update email address.');
+  }
+}
+
+export async function resendCurrentUserEmailVerification(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email || isSyntheticEmail(user.email)) {
+    throw new Error('Please link a real email address first.');
+  }
+  if (user.emailVerified) {
+    throw new Error('Your email is already verified.');
+  }
+  try {
+    await sendEmailVerification(user);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Verification email sent recently. Please wait a minute and check your inbox.');
+    }
+    throw new Error('Could not send verification email right now.');
+  }
+}
+
+export async function refreshCurrentUserAuthStatus(
+  uid: string,
+  username: string,
+): Promise<ReturnType<typeof getAccountAuthInfo>> {
+  const user = auth.currentUser;
+  if (user) {
+    await reload(user).catch(() => {});
+    if (user.email && !isSyntheticEmail(user.email)) {
+      await syncFirestoreIdentityRecords({
+        uid,
+        username,
+        email: user.email,
+      });
+    }
+  }
+  return getAccountAuthInfo();
 }
 
 export async function updateAccountDetails(params: {
@@ -2689,12 +3019,12 @@ export function readCachedThemeMode(uid?: string | null): ThemeMode {
   try {
     if (uid) {
       const local = readLocalSettings(uid);
-      return local.themeMode === 'dark' ? 'dark' : 'light';
+      return local.themeMode === 'light' ? 'light' : 'dark';
     }
     const stored = localStorage.getItem(LAST_THEME_MODE_KEY);
-    return stored === 'dark' ? 'dark' : 'light';
+    return stored === 'light' ? 'light' : 'dark';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 
@@ -2800,7 +3130,7 @@ export function subscribeUserSettings(
             typeof data.hideMessagePreview === 'boolean'
               ? data.hideMessagePreview
               : DEFAULT_USER_SETTINGS.hideMessagePreview,
-          themeMode: data.themeMode === 'dark' ? 'dark' : 'light',
+          themeMode: data.themeMode === 'light' ? 'light' : 'dark',
           notificationTone: validTones.includes(data.notificationTone as NotificationTone)
             ? (data.notificationTone as NotificationTone)
             : DEFAULT_USER_SETTINGS.notificationTone,

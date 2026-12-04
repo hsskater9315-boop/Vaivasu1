@@ -17,9 +17,12 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
+  MailCheck,
   MessageSquareHeart,
   Monitor,
   Palette,
+  RefreshCw,
   Send,
   Shield,
   ShieldCheck,
@@ -36,9 +39,11 @@ import {
 import {
   changeUserPassword,
   getAccountAuthInfo,
-  isDeveloperUser,
   isUsernameAvailable,
+  linkOrUpdateAccountEmail,
   MAX_AVATAR_DATA_URL_LENGTH,
+  refreshCurrentUserAuthStatus,
+  resendCurrentUserEmailVerification,
   subscribeMyFeedbacks,
   submitFeedback,
   unblockUser,
@@ -56,6 +61,12 @@ import type {
   UserSettings,
 } from '../types/chat';
 import { hashAppPin, isValidPinFormat } from '../utils/appLock';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from '../utils/iosMotion';
 import { NOTIFICATION_TONES, playNotificationChime } from '../utils/sound';
 import { Avatar, isUserVerified, VerifiedBadge } from './Avatar';
 
@@ -177,14 +188,16 @@ function SettingToggleRow({
         aria-checked={checked}
         disabled={disabled}
         onClick={() => onToggle(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50 dark:focus-visible:ring-[#FFEC1F] ${
-          checked ? 'bg-slate-900 dark:bg-[#FFEC1F]' : 'bg-slate-200 dark:bg-slate-700'
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50 dark:focus-visible:ring-[#FFEC1F] ${
+          checked
+            ? 'justify-end bg-slate-900 dark:bg-[#FFEC1F]'
+            : 'justify-start bg-slate-200 dark:bg-slate-700'
         }`}
       >
-        <span
-          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform dark:bg-slate-950 ${
-            checked ? 'translate-x-5' : 'translate-x-0'
-          }`}
+        <motion.span
+          layout
+          transition={IOS_SPRING_SNAPPY}
+          className="pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-sm dark:bg-slate-950"
         />
       </button>
     </div>
@@ -265,11 +278,21 @@ export function SettingsModal({
   const [fbNotice, setFbNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [myFeedbacks, setMyFeedbacks] = useState<FeedbackItem[]>([]);
 
-  const authInfo = useMemo(() => getAccountAuthInfo(), [open]);
+  const [authInfo, setAuthInfo] = useState(() => getAccountAuthInfo());
+
+  // Email linking & verification states
+  const [emailInput, setEmailInput] = useState('');
+  const [emailConfirmPassword, setEmailConfirmPassword] = useState('');
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [refreshingEmail, setRefreshingEmail] = useState(false);
+  const [emailMsg, setEmailMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Reset form fields when modal opens or currentUser updates
   useEffect(() => {
     if (!open) return;
+    setAuthInfo(getAccountAuthInfo());
     setDisplayName(currentUser.displayName);
     setUsername(currentUser.username);
     setBio(currentUser.bio ?? '');
@@ -282,6 +305,10 @@ export function SettingsModal({
     setStatusNote(activeNote);
     setAccountMsg(null);
     setPasswordMsg(null);
+    setEmailInput('');
+    setEmailConfirmPassword('');
+    setEditingEmail(false);
+    setEmailMsg(null);
     setPinInput('');
     setPinConfirm('');
     setPinMsg(null);
@@ -481,6 +508,83 @@ export function SettingsModal({
     }
   }
 
+  async function handleLinkOrUpdateEmail(e: FormEvent) {
+    e.preventDefault();
+    setEmailMsg(null);
+    setSavingEmail(true);
+    try {
+      const res = await linkOrUpdateAccountEmail({
+        uid: currentUser.id,
+        username: currentUser.username,
+        newEmail: emailInput,
+        currentPassword: emailConfirmPassword,
+      });
+      setAuthInfo(getAccountAuthInfo());
+      setEmailInput('');
+      setEmailConfirmPassword('');
+      setEditingEmail(false);
+      if (res.status === 'linked_and_verification_sent') {
+        setEmailMsg({
+          type: 'ok',
+          text: `Linked ${res.email}! A verification link was sent to your inbox. You can now reset your password or log in with this email.`,
+        });
+      } else {
+        setEmailMsg({
+          type: 'ok',
+          text: `Verification link sent to ${res.email}! Click the link in your email to finish linking it, then tap Refresh Status.`,
+        });
+      }
+    } catch (err) {
+      setEmailMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not link email address.',
+      });
+    } finally {
+      setSavingEmail(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    setEmailMsg(null);
+    setSendingVerify(true);
+    try {
+      await resendCurrentUserEmailVerification();
+      setEmailMsg({
+        type: 'ok',
+        text: `Verification link sent to ${authInfo.email}! Check your inbox and spam folder.`,
+      });
+    } catch (err) {
+      setEmailMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not send verification email.',
+      });
+    } finally {
+      setSendingVerify(false);
+    }
+  }
+
+  async function handleRefreshEmailStatus() {
+    setEmailMsg(null);
+    setRefreshingEmail(true);
+    try {
+      const updated = await refreshCurrentUserAuthStatus(currentUser.id, currentUser.username);
+      setAuthInfo(updated);
+      if (updated.isEmailVerified) {
+        setEmailMsg({
+          type: 'ok',
+          text: `${updated.email} is verified and ready for recovery & app news!`,
+        });
+      } else {
+        setEmailMsg({
+          type: 'err',
+          text: 'Email is not verified yet. Open the link we sent to your inbox, then tap Refresh.',
+        });
+      }
+    } finally {
+      setRefreshingEmail(false);
+    }
+  }
+
   async function handleSaveAppPin(e: FormEvent) {
     e.preventDefault();
     setPinMsg(null);
@@ -613,8 +717,6 @@ export function SettingsModal({
       // Ignore clipboard failure
     }
   }
-
-  if (!open) return null;
 
   const currentNavItem = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
   const pwStrength = getPasswordStrength(newPassword);
@@ -842,12 +944,46 @@ export function SettingsModal({
                       : 'Verified Session'}
                 </span>
               </div>
-              {authInfo.email && authInfo.provider === 'google' && (
+              {authInfo.email && authInfo.provider === 'google' ? (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500 dark:text-slate-400">Google Email</span>
-                  <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
-                    {authInfo.email}
+                  <span className="inline-flex items-center gap-1.5 font-mono text-slate-800 dark:text-slate-200 truncate">
+                    <span className="truncate">{authInfo.email}</span>
+                    <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      Verified
+                    </span>
                   </span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Recovery &amp; News Email</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {!authInfo.isSynthetic && authInfo.email ? (
+                      <>
+                        <span className="font-mono text-slate-800 dark:text-slate-200 truncate max-w-[150px]">
+                          {authInfo.email}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            authInfo.isEmailVerified
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                        >
+                          {authInfo.isEmailVerified ? 'Verified' : 'Unverified'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-500 dark:text-slate-400">Not linked (Optional)</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSection('security')}
+                      className="shrink-0 font-semibold text-blue-600 hover:underline dark:text-[#FFEC1F]"
+                    >
+                      {!authInfo.isSynthetic && authInfo.email ? 'Manage' : 'Add'}
+                    </button>
+                  </div>
                 </div>
               )}
               <div className="flex items-center justify-between gap-2">
@@ -911,6 +1047,207 @@ export function SettingsModal({
       case 'security':
         return (
           <div className="space-y-6">
+            {/* Optional Email Linking, Verification & Recovery */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900/70">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white dark:bg-[#FFEC1F] dark:text-slate-950">
+                    {authInfo.isEmailVerified ? (
+                      <MailCheck className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Mail className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Email, Recovery &amp; App News
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Optional — used for Forgot Password resets, email login, and ForUs news updates.
+                    </p>
+                  </div>
+                </div>
+                {authInfo.provider === 'google' || (!authInfo.isSynthetic && authInfo.email) ? (
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      authInfo.isEmailVerified || authInfo.provider === 'google'
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    }`}
+                  >
+                    {authInfo.isEmailVerified || authInfo.provider === 'google'
+                      ? 'Verified'
+                      : 'Unverified'}
+                  </span>
+                ) : (
+                  <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                    Optional
+                  </span>
+                )}
+              </div>
+
+              {!authInfo.isPasswordAccount ? (
+                <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-200">
+                  Signed in with Google ({authInfo.email || 'Verified'}). Your email is automatically verified.
+                </div>
+              ) : (
+                <div className="mt-4 space-y-3.5">
+                  {!authInfo.isSynthetic && authInfo.email && !editingEmail && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-800/50">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Linked Email
+                          </p>
+                          <p className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white mt-0.5">
+                            {authInfo.email}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingEmail(true);
+                            setEmailMsg(null);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          Change Email
+                        </button>
+                      </div>
+
+                      {!authInfo.isEmailVerified && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-200/80 dark:border-slate-700">
+                          <button
+                            type="button"
+                            disabled={sendingVerify}
+                            onClick={() => void handleResendVerification()}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
+                          >
+                            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{sendingVerify ? 'Sending...' : 'Send Verification Link'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={refreshingEmail}
+                            onClick={() => void handleRefreshEmailStatus()}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${refreshingEmail ? 'animate-spin' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>{refreshingEmail ? 'Checking...' : 'Refresh Status'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(authInfo.isSynthetic || editingEmail) && (
+                    <form onSubmit={handleLinkOrUpdateEmail} className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="settings-recovery-email"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            {authInfo.isSynthetic ? 'Add Email Address' : 'New Email Address'}
+                          </label>
+                          <input
+                            id="settings-recovery-email"
+                            type="email"
+                            required
+                            maxLength={320}
+                            autoComplete="email"
+                            value={emailInput}
+                            onChange={(e) => setEmailInput(e.target.value)}
+                            placeholder="you@example.com"
+                            className="mt-1 block w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="settings-email-confirm-pw"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            Current Password
+                          </label>
+                          <input
+                            id="settings-email-confirm-pw"
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            value={emailConfirmPassword}
+                            onChange={(e) => setEmailConfirmPassword(e.target.value)}
+                            placeholder="Confirm with password"
+                            className="mt-1 block w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {editingEmail && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEmail(false);
+                              setEmailInput('');
+                              setEmailConfirmPassword('');
+                              setEmailMsg(null);
+                            }}
+                            className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={savingEmail || !emailInput.trim() || !emailConfirmPassword}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
+                        >
+                          <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {savingEmail ? 'Saving...' : 'Link Email & Send Verification'}
+                          </span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {emailMsg && (
+                    <div
+                      role="status"
+                      className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                        emailMsg.type === 'ok'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : 'border-red-200 bg-red-50 text-red-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                      }`}
+                    >
+                      {emailMsg.type === 'ok' ? (
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-rose-400" />
+                      )}
+                      <div className="flex-1 space-y-1">
+                        <p>{emailMsg.text}</p>
+                        {emailMsg.type === 'ok' && !authInfo.isEmailVerified && (
+                          <button
+                            type="button"
+                            disabled={refreshingEmail}
+                            onClick={() => void handleRefreshEmailStatus()}
+                            className="inline-flex items-center gap-1 font-bold underline"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${refreshingEmail ? 'animate-spin' : ''}`} />
+                            <span>Refresh verification status</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Optional App Lock (4-digit PIN) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900/70">
               <div className="flex items-start justify-between gap-3">
@@ -1770,147 +2107,160 @@ export function SettingsModal({
 
   return (
     <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.16 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-2 sm:p-4"
-        onClick={onClose}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-modal-title"
-      >
+      {open && (
         <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 8 }}
-          transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-          className="flex h-[90vh] max-h-[760px] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-          onClick={(e) => e.stopPropagation()}
+          key="settings-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-modal-title"
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-3.5 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {mobileShowDetail && (
-                <button
-                  type="button"
-                  onClick={() => setMobileShowDetail(false)}
-                  aria-label="Back to settings categories"
-                  className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 md:hidden dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-                </button>
-              )}
-              <div className="min-w-0">
-                <h2
-                  id="settings-modal-title"
-                  className="font-display text-base font-bold text-slate-900 dark:text-white truncate"
-                >
-                  {mobileShowDetail ? currentNavItem.label : 'Settings & Privacy'}
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  @{currentUser.username} · Account, App Lock PIN, privacy &amp; preferences
-                </p>
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 28 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 20 }}
+            transition={IOS_SPRING_SHEET}
+            className="flex h-[92dvh] sm:h-[90vh] max-h-[760px] w-full max-w-4xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-3.5 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {mobileShowDetail && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowDetail(false)}
+                    aria-label="Back to settings categories"
+                    className="ios-press flex h-8 w-8 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 md:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <h2
+                    id="settings-modal-title"
+                    className="font-display text-base font-bold text-slate-900 dark:text-white truncate"
+                  >
+                    {mobileShowDetail ? currentNavItem.label : 'Settings & Privacy'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    @{currentUser.username} · Account, App Lock PIN, privacy &amp; preferences
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close settings"
+                className="ios-press flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close settings"
-              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <X className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </div>
 
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            <aside
-              className={`${
-                mobileShowDetail ? 'hidden md:flex' : 'flex'
-              } w-full md:w-[270px] shrink-0 flex-col justify-between overflow-y-auto border-r border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60`}
-            >
-              <div className="space-y-1">
-                {NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  const active = section === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setSection(item.id);
-                        setMobileShowDetail(true);
-                      }}
-                      className={`flex w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-all ${
-                        active
-                          ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
-                          : 'text-slate-700 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                            active
-                              ? 'bg-white/15 text-[#FFEC1F] dark:bg-slate-950/15 dark:text-slate-950'
-                              : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          <Icon className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-xs font-bold">{item.label}</span>
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <aside
+                className={`ios-scroll ${
+                  mobileShowDetail ? 'hidden md:flex' : 'flex'
+                } w-full md:w-[270px] shrink-0 flex-col justify-between overflow-y-auto border-r border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60`}
+              >
+                <div className="space-y-1">
+                  {NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const active = section === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setSection(item.id);
+                          setMobileShowDetail(true);
+                        }}
+                        className={`ios-press flex w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
+                            : 'text-slate-700 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
                           <span
-                            className={`block truncate text-[11px] ${
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                               active
-                                ? 'text-slate-300 dark:text-slate-800'
-                                : 'text-slate-500 dark:text-slate-400'
+                                ? 'bg-white/15 text-[#FFEC1F] dark:bg-slate-950/15 dark:text-slate-950'
+                                : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                             }`}
                           >
-                            {item.subtitle}
+                            <Icon className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs font-bold">{item.label}</span>
+                            <span
+                              className={`block truncate text-[11px] ${
+                                active
+                                  ? 'text-slate-300 dark:text-slate-800'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {item.subtitle}
+                            </span>
                           </span>
                         </span>
-                      </span>
-                      <ChevronRight
-                        className={`h-4 w-4 shrink-0 md:hidden ${
-                          active ? 'text-slate-300 dark:text-slate-800' : 'text-slate-400'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  );
-                })}
-              </div>
+                        <ChevronRight
+                          className={`h-4 w-4 shrink-0 md:hidden ${
+                            active ? 'text-slate-300 dark:text-slate-800' : 'text-slate-400'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-800 px-1">
-                <button
-                  type="button"
-                  onClick={onRequestSignOut}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors dark:text-rose-400 dark:hover:bg-rose-950/40"
-                >
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
-                  <span>Log Out (@{currentUser.username})</span>
-                </button>
-              </div>
-            </aside>
+                <div className="mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-800 px-1">
+                  <button
+                    type="button"
+                    onClick={onRequestSignOut}
+                    className="ios-press flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors dark:text-rose-400 dark:hover:bg-rose-950/40"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>Log Out (@{currentUser.username})</span>
+                  </button>
+                </div>
+              </aside>
 
-            <main
-              className={`${
-                mobileShowDetail ? 'block' : 'hidden md:block'
-              } flex-1 overflow-y-auto bg-white p-4 sm:p-6 dark:bg-slate-900`}
-            >
-              <div className="mb-4 hidden md:block">
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  {currentNavItem.label}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {currentNavItem.subtitle}
-                </p>
-              </div>
-              {renderSectionBody()}
-            </main>
-          </div>
+              <main
+                className={`ios-scroll ${
+                  mobileShowDetail ? 'block' : 'hidden md:block'
+                } flex-1 overflow-y-auto bg-white p-4 sm:p-6 dark:bg-slate-900`}
+              >
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={section}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.16, ease: IOS_EASE }}
+                  >
+                    <div className="mb-4 hidden md:block">
+                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                        {currentNavItem.label}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {currentNavItem.subtitle}
+                      </p>
+                    </div>
+                    {renderSectionBody()}
+                  </motion.div>
+                </AnimatePresence>
+              </main>
+            </div>
+          </motion.div>
         </motion.div>
-      </motion.div>
+      )}
     </AnimatePresence>
   );
 }

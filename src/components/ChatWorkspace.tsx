@@ -6,23 +6,22 @@ import {
   Ban,
   BarChart3,
   Bookmark,
+  Camera,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronUp,
-  Compass,
   Copy,
   Download,
   Eraser,
   Flame,
   FolderOpen,
   Forward,
-  Home,
   ImagePlus,
   Lock,
   LogOut,
+  Mail,
   Menu,
-  MessageCircle,
   MessageSquare,
   Mic,
   MoreVertical,
@@ -70,8 +69,10 @@ import {
   openAndBurnViewOnceSnap,
   removeSavedMessage,
   saveMessageBookmark,
+  searchUsersByHandle,
   sendMessageToGroup,
   sendMessageToRoom,
+  sendOrAutoAcceptFriendRequest,
   subscribeAllModerationRecords,
   subscribeBlockedUsers,
   subscribeChangelogs,
@@ -86,6 +87,7 @@ import {
   subscribeUserGroups,
   subscribeUserRooms,
   subscribeUserSettings,
+  syncFirestoreIdentityRecords,
   syncMyFriendsCount,
   toggleGroupMessageReaction,
   toggleMessageReaction,
@@ -111,9 +113,20 @@ import type {
   SavedMessageItem,
   StoryItem,
   UserModerationRecord,
+  UserSearchResult,
   UserSettings,
 } from '../types/chat';
 import type { StickerPackItem } from '../utils/messageFormat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_BUBBLE,
+  IOS_SPRING_DRAWER,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+  IOS_TAP_BUTTON,
+  IOS_TAP_ROW,
+} from '../utils/iosMotion';
 import { playNotificationChime } from '../utils/sound';
 import { AddFriendModal } from './AddFriendModal';
 import { AdminModal } from './AdminModal';
@@ -341,7 +354,11 @@ export function ChatWorkspace({
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
-  const [sidebarFeedTab, setSidebarFeedTab] = useState<'all' | 'friends' | 'groups'>('all');
+  const [sidebarFeedTab, setSidebarFeedTab] = useState<'all' | 'friends' | 'search' | 'groups'>('all');
+  const [inlineSearchResults, setInlineSearchResults] = useState<UserSearchResult[]>([]);
+  const [inlineSearching, setInlineSearching] = useState(false);
+  const [inlineSearchError, setInlineSearchError] = useState<string | null>(null);
+  const [busyInlineUserId, setBusyInlineUserId] = useState<string | null>(null);
   const [moderationMap, setModerationMap] = useState<Record<string, UserModerationRecord>>({});
   const [changelogs, setChangelogs] = useState<ChangelogItem[]>([]);
   const [changelogModalOpen, setChangelogModalOpen] = useState(false);
@@ -355,12 +372,24 @@ export function ChatWorkspace({
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [verificationNoticeEmail, setVerificationNoticeEmail] = useState<string | null>(() => {
+    try {
+      const val = sessionStorage.getItem('forus_verification_notice');
+      if (val) {
+        sessionStorage.removeItem('forus_verification_notice');
+        return val;
+      }
+    } catch {}
+    return null;
+  });
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const quickSnapInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarSearchInputRef = useRef<HTMLInputElement | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
   const soundMutedRef = useRef(soundMuted);
   const userSettingsRef = useRef<UserSettings>(userSettings);
@@ -520,6 +549,13 @@ export function ChatWorkspace({
     setBootstrapLoading(true);
     setBootstrapError(null);
     void ensureDeveloperChatForUser(currentUser.id);
+    if (auth.currentUser?.uid === currentUser.id) {
+      void syncFirestoreIdentityRecords({
+        uid: currentUser.id,
+        username: currentUser.username,
+        email: auth.currentUser.email || '',
+      });
+    }
 
     const unsubRooms = subscribeUserRooms(currentUser.id, (nextRawRooms) => {
       setRawRooms(nextRawRooms);
@@ -1035,6 +1071,127 @@ export function ChatWorkspace({
         return b.lastMessageAtMs - a.lastMessageAtMs || a.name.localeCompare(b.name);
       });
   }, [groups, searchQuery, chatPrefsByRoomId]);
+
+  const activeStoryUserIds = useMemo(() => new Set(stories.map((s) => s.authorId)), [stories]);
+  const blockedIdsSet = useMemo(() => new Set(blockedUsers.map((u) => u.id)), [blockedUsers]);
+  const incomingBySenderId = useMemo(() => {
+    const map = new Map<string, FriendRequestItem>();
+    for (const r of incomingRequests) map.set(r.senderId, r);
+    return map;
+  }, [incomingRequests]);
+  const outgoingByReceiverId = useMemo(() => {
+    const map = new Map<string, FriendRequestItem>();
+    for (const r of outgoingRequests) map.set(r.receiverId, r);
+    return map;
+  }, [outgoingRequests]);
+  const roomByOtherUserIdMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of rooms) {
+      if (r.otherUser) map.set(r.otherUser.id, r.id);
+    }
+    return map;
+  }, [rooms]);
+
+  const cleanSidebarSearch = searchQuery.trim().replace(/^@+/, '');
+
+  useEffect(() => {
+    if (cleanSidebarSearch.length < 2) {
+      setInlineSearchResults([]);
+      setInlineSearching(false);
+      setInlineSearchError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setInlineSearching(true);
+      setInlineSearchError(null);
+      try {
+        const list = await searchUsersByHandle({
+          queryText: searchQuery,
+          myUid: currentUser.id,
+          blockedIds: blockedIdsSet,
+          incomingBySenderId,
+          outgoingByReceiverId,
+          roomByOtherUserId: roomByOtherUserIdMap,
+        });
+        if (!cancelled) {
+          setInlineSearchResults(list);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : '';
+          setInlineSearchError(
+            msg.toLowerCase().includes('quota exceeded')
+              ? 'Daily database quota exceeded.'
+              : 'Could not search users right now.',
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setInlineSearching(false);
+        }
+      }
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    cleanSidebarSearch,
+    searchQuery,
+    currentUser.id,
+    blockedIdsSet,
+    incomingBySenderId,
+    outgoingByReceiverId,
+    roomByOtherUserIdMap,
+  ]);
+
+  async function handleInlineSendRequest(item: UserSearchResult) {
+    setBusyInlineUserId(item.user.id);
+    setInlineSearchError(null);
+    try {
+      const res = await sendOrAutoAcceptFriendRequest({
+        myUid: currentUser.id,
+        targetUser: item.user,
+        incomingBySenderId,
+      });
+
+      if (res.status === 'accepted' && res.room) {
+        const updated: UserSearchResult = {
+          ...item,
+          relationship: 'accepted',
+          roomId: res.room.id,
+        };
+        setInlineSearchResults((prev) =>
+          prev.map((r) => (r.user.id === item.user.id ? updated : r)),
+        );
+        setActiveRoomId(res.room.id);
+        setSidebarOpen(false);
+      } else {
+        const updated: UserSearchResult = {
+          ...item,
+          relationship: 'pending_sent',
+          requestId: res.requestId,
+        };
+        setInlineSearchResults((prev) =>
+          prev.map((r) => (r.user.id === item.user.id ? updated : r)),
+        );
+      }
+    } catch {
+      setInlineSearchError('Could not send request right now.');
+    } finally {
+      setBusyInlineUserId(null);
+    }
+  }
+
+  function handleQuickSnapFriend(roomId: string) {
+    setActiveRoomId(roomId);
+    setViewOnceMode(true);
+    setSidebarOpen(false);
+    quickSnapInputRef.current?.click();
+  }
 
   const activeMessages = useMemo(() => {
     if (!activeRoomId) return [];
@@ -1846,68 +2003,101 @@ export function ChatWorkspace({
     }
   }
 
-  const isCurrentUserDev =
-    isDeveloperUser(currentUser.username) || isDeveloperUser(auth.currentUser?.email);
+  const isCurrentUserDev = isDeveloperUser(currentUser.username);
   const isCurrentUserVerified = isUserVerified(currentUser, moderationMap);
   const isCurrentUserSuspended =
     !isCurrentUserDev && Boolean(moderationMap[currentUser.id]?.suspended);
+  const totalUnreadOtherRooms = useMemo(() => {
+    let sum = 0;
+    for (const [rid, cnt] of Object.entries(unreadByRoom)) {
+      if (rid !== activeRoomId) sum += cnt;
+    }
+    return sum;
+  }, [unreadByRoom, activeRoomId]);
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-white border-r border-slate-200/80 dark:bg-slate-900 dark:border-slate-800">
-      {/* Brand Header */}
-      <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3.5 dark:border-slate-800">
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-800">
-            <img
-              src="/icon.png"
-              alt="ForUs Logo"
-              className="h-full w-full object-cover"
+      {/* Top Profile & Settings Header */}
+      <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3 dark:border-slate-800">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => setProfileUserId(currentUser.id)}
+            aria-label="Open your profile"
+            title="My Profile"
+            className="shrink-0 rounded-xl focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:outline-none"
+          >
+            <Avatar
+              name={currentUser.displayName}
+              color={currentUser.avatarColor}
+              avatarUrl={currentUser.avatarUrl}
+              size="md"
+              showPresence
+              online={userSettings.showActivityStatus}
             />
+          </button>
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setProfileUserId(currentUser.id)}
+              className="flex items-center gap-1 max-w-full text-left text-sm font-bold text-slate-900 hover:text-blue-600 dark:text-white dark:hover:text-[#FFEC1F]"
+            >
+              <span className="truncate">{currentUser.displayName}</span>
+              {isCurrentUserVerified && <VerifiedBadge size="sm" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyUsername()}
+              title="Copy your username"
+              className="flex items-center gap-1 max-w-full truncate font-mono text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+            >
+              <span className="truncate">@{currentUser.username}</span>
+              {copiedId ? (
+                <Check className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+            </button>
           </div>
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
-            ForUs
-          </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 shrink-0">
           {isCurrentUserDev && (
             <button
               type="button"
               onClick={() => setAdminModalOpen(true)}
               title="Developer & Admin Console"
               aria-label="Open Admin Console"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
+          {userSettings.appLockEnabled && userSettings.appLockPinHash && onLockAppNow && (
+            <button
+              type="button"
+              onClick={onLockAppNow}
+              aria-label="Lock app now"
+              title="Lock ForUs with PIN"
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-[#FFEC1F]"
+            >
+              <Lock className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setSavedModalOpen(true)}
-            title="Saved Messages"
-            aria-label="Saved Messages"
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
+            onClick={() => setSettingsModalOpen(true)}
+            aria-label="Open settings"
+            title="Settings, Privacy & Recovery"
+            className="ios-press flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
           >
-            <Bookmark className="h-4 w-4" aria-hidden="true" />
-            {savedMessages.length > 0 && (
-              <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
-                {savedMessages.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddFriendOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
-          >
-            <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
-            <span>Add</span>
+            <Settings className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close sidebar"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+            className="ios-press flex h-8 w-8 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -1928,71 +2118,8 @@ export function ChatWorkspace({
         }}
       />
 
-      {/* Search + Segmented Feed Tabs */}
-      <div className="px-3.5 pt-2.5 pb-2 border-b border-slate-200/70 space-y-2 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-950/40">
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search chats & groups..."
-              aria-label="Filter friends and groups"
-              className="block w-full min-h-[36px] rounded-xl border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => setStreakModalOpen(true)}
-            title="Streak Leaderboard"
-            aria-label="Streak Leaderboard"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-orange-500 hover:bg-orange-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-          >
-            <Trophy className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenChangelog}
-            title="What's New"
-            aria-label="What's New"
-            className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-blue-600 hover:bg-blue-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
-          >
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-            {hasUnreadChangelog && (
-              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-rose-500" />
-            )}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 rounded-xl bg-slate-200/60 p-0.5 dark:bg-slate-800">
-          {(['all', 'friends', 'groups'] as const).map((tabKey) => {
-            const active = sidebarFeedTab === tabKey;
-            const label =
-              tabKey === 'all' ? 'All' : tabKey === 'friends' ? 'Friends' : 'Groups';
-            return (
-              <button
-                key={tabKey}
-                type="button"
-                onClick={() => setSidebarFeedTab(tabKey)}
-                className={`min-h-[30px] rounded-[10px] text-[11px] font-semibold transition-all whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <nav className="flex-1 overflow-y-auto px-3 py-3.5 space-y-5" aria-label="Chats and groups">
-        {incomingRequests.length > 0 && (
+      <nav className="ios-scroll flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Chats and groups">
+        {incomingRequests.length > 0 && sidebarFeedTab !== 'friends' && sidebarFeedTab !== 'groups' && (
           <div>
             <div className="flex items-center justify-between px-2 mb-2">
               <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -2010,7 +2137,11 @@ export function ChatWorkspace({
                     key={req.id}
                     className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/50"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setProfileUserId(req.user.id)}
+                      className="flex w-full items-center gap-2.5 min-w-0 text-left hover:opacity-85 transition-opacity"
+                    >
                       <Avatar
                         name={req.user.displayName}
                         color={req.user.avatarColor}
@@ -2028,13 +2159,13 @@ export function ChatWorkspace({
                           @{req.user.username}
                         </p>
                       </div>
-                    </div>
+                    </button>
                     <div className="mt-2.5 flex items-center gap-2">
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleAcceptRequest(req.id)}
-                        className="flex-1 min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950"
+                        className="ios-press flex-1 min-h-[34px] rounded-xl bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950"
                       >
                         Accept
                       </button>
@@ -2042,7 +2173,7 @@ export function ChatWorkspace({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleDeclineOrCancelRequest(req.id)}
-                        className="min-h-[34px] rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                        className="ios-press min-h-[34px] rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                       >
                         Ignore
                       </button>
@@ -2054,7 +2185,269 @@ export function ChatWorkspace({
           </div>
         )}
 
-        {(sidebarFeedTab === 'all' || sidebarFeedTab === 'friends') && (
+        {/* Snapchat-style Search Tab Intro when empty */}
+        {sidebarFeedTab === 'search' && cleanSidebarSearch.length < 2 && (
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/75 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+              <Search className="h-4 w-4 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
+              <span>Find Friends on ForUs</span>
+            </div>
+            <p className="mt-1.5 leading-relaxed text-slate-500 dark:text-slate-400">
+              Type at least 2 characters in the search bar below to find users by name or @username and send a friend request.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                sidebarSearchInputRef.current?.focus();
+              }}
+              className="ios-press mt-3 inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
+            >
+              <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
+              <span>Start Searching</span>
+            </button>
+          </div>
+        )}
+
+        {/* Snapchat-style Inline Global User Search (Find & Request People) */}
+        {cleanSidebarSearch.length >= 2 && (
+          <div>
+            <div className="flex items-center justify-between px-2 mb-1.5">
+              <h2 className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-[#FFEC1F]">
+                Find People
+              </h2>
+              {inlineSearching && (
+                <span className="text-[11px] text-slate-400">Searching...</span>
+              )}
+            </div>
+
+            {inlineSearchError && (
+              <p className="px-2 pb-2 text-xs font-medium text-rose-600 dark:text-rose-400">
+                {inlineSearchError}
+              </p>
+            )}
+
+            {inlineSearching && inlineSearchResults.length === 0 ? (
+              <div className="space-y-2 px-1">
+                <div className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/70" />
+                <div className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/70" />
+              </div>
+            ) : (() => {
+              const displayResults =
+                sidebarFeedTab === 'search' || sidebarFeedTab === 'groups'
+                  ? inlineSearchResults
+                  : inlineSearchResults.filter((item) => item.relationship !== 'accepted');
+
+              if (displayResults.length === 0) {
+                if (filteredRooms.length > 0 && sidebarFeedTab !== 'groups' && sidebarFeedTab !== 'search') {
+                  return null;
+                }
+                return (
+                  <p className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">
+                    No users found matching &ldquo;{cleanSidebarSearch}&rdquo;.
+                  </p>
+                );
+              }
+
+              return (
+                <ul className="space-y-1.5">
+                  {displayResults.map((item) => {
+                    const isBusy = busyInlineUserId === item.user.id;
+                    const verified = isUserVerified(item.user, moderationMap);
+                    return (
+                      <li
+                        key={item.user.id}
+                        className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-2.5 py-2 shadow-2xs dark:border-slate-800 dark:bg-slate-800/50"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setProfileUserId(item.user.id)}
+                          className="ios-press flex flex-1 items-center gap-2.5 min-w-0 text-left"
+                        >
+                          <Avatar
+                            name={item.user.displayName}
+                            color={item.user.avatarColor}
+                            avatarUrl={item.user.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                {item.user.displayName}
+                              </span>
+                              {verified && <VerifiedBadge size="sm" />}
+                            </div>
+                            <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              @{item.user.username}
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="shrink-0">
+                          {item.relationship === 'accepted' && item.roomId ? (
+                            <motion.button
+                              type="button"
+                              whileTap={IOS_TAP_BUTTON}
+                              onClick={() => handleQuickSnapFriend(item.roomId!)}
+                              className="inline-flex h-7 items-center gap-1 rounded-xl bg-[#FFEC1F] px-2.5 text-[11px] font-bold text-slate-950 hover:bg-amber-300"
+                            >
+                              <Camera className="h-3 w-3" aria-hidden="true" />
+                              <span>Snap</span>
+                            </motion.button>
+                          ) : item.relationship === 'pending_sent' ? (
+                            <span className="inline-flex h-7 items-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                              Requested
+                            </span>
+                          ) : item.relationship === 'pending_received' && item.requestId ? (
+                            <button
+                              type="button"
+                              disabled={busyRequestId === item.requestId}
+                              onClick={() => void handleAcceptRequest(item.requestId!)}
+                              className="ios-press inline-flex h-7 items-center gap-1 rounded-xl bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950"
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>Accept</span>
+                            </button>
+                          ) : (
+                            <motion.button
+                              type="button"
+                              whileTap={IOS_TAP_BUTTON}
+                              disabled={isBusy}
+                              onClick={() => void handleInlineSendRequest(item)}
+                              className="inline-flex h-7 items-center gap-1 rounded-xl bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#FFEC1F] dark:text-slate-950"
+                            >
+                              <UserPlus className="h-3 w-3 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
+                              <span>{isBusy ? 'Adding...' : 'Add'}</span>
+                            </motion.button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* Snapchat-style Friends Tab (Only Snap & Profile) */}
+        {sidebarFeedTab === 'friends' && (
+          <div>
+            <div className="flex items-center justify-between px-2 mb-2">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  My Friends
+                </h2>
+                <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:bg-[#FFEC1F]/15 dark:text-[#FFEC1F]">
+                  Snap &amp; Profile
+                </span>
+              </div>
+              <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                {filteredRooms.length}
+              </span>
+            </div>
+
+            {filteredRooms.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  {cleanSidebarSearch ? 'No matching friends' : 'No friends yet'}
+                </p>
+                <p className="mt-1 leading-relaxed text-slate-500 dark:text-slate-400">
+                  {cleanSidebarSearch
+                    ? 'Check Find People above to search users across ForUs and send a friend request.'
+                    : 'Use the Search bar below to find people, view their profile, and send a friend request.'}
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {filteredRooms.map((room) => {
+                  const otherUser = room.otherUser;
+                  const isOnline = otherUser ? onlineUserIds.has(otherUser.id) : false;
+                  const hasStory = Boolean(otherUser && activeStoryUserIds.has(otherUser.id));
+                  const streak = streakByRoomId[room.id] ?? 0;
+                  const isVerified = Boolean(otherUser && isUserVerified(otherUser, moderationMap));
+
+                  return (
+                    <li
+                      key={room.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/60 px-2.5 py-2 transition-colors hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:bg-slate-800/75"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => otherUser && setProfileUserId(otherUser.id)}
+                        title="View profile"
+                        className="ios-press flex flex-1 items-center gap-2.5 min-w-0 text-left"
+                      >
+                        <div
+                          className={`rounded-full shrink-0 ${
+                            hasStory
+                              ? 'ring-2 ring-[#FFEC1F] ring-offset-2 ring-offset-white dark:ring-offset-slate-900'
+                              : ''
+                          }`}
+                        >
+                          <Avatar
+                            name={room.name}
+                            color={otherUser?.avatarColor || '#1E3A8A'}
+                            avatarUrl={otherUser?.avatarUrl}
+                            size="md"
+                            showPresence
+                            online={isOnline}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                              {room.name}
+                            </span>
+                            {isVerified && <VerifiedBadge size="sm" />}
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="truncate font-mono">
+                              @{otherUser?.username || 'friend'}
+                            </span>
+                            {streak > 0 && (
+                              <span className="inline-flex items-center gap-0.5 font-mono font-bold text-orange-500 shrink-0">
+                                <Flame className="h-3 w-3 fill-current" aria-hidden="true" />
+                                {streak}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {otherUser && (
+                          <button
+                            type="button"
+                            onClick={() => setProfileUserId(otherUser.id)}
+                            aria-label={`View ${room.name} profile`}
+                            title="View Profile"
+                            className="ios-press flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
+                          >
+                            <User className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                        <motion.button
+                          type="button"
+                          whileTap={IOS_TAP_BUTTON}
+                          onClick={() => handleQuickSnapFriend(room.id)}
+                          aria-label={`Send snap to ${room.name}`}
+                          title="Send Snap"
+                          className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#FFEC1F] px-2.5 text-[11px] font-bold text-slate-950 shadow-xs hover:bg-amber-300 transition-colors"
+                        >
+                          <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Snap</span>
+                        </motion.button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Direct Chats (All tab) */}
+        {sidebarFeedTab === 'all' && (
           <div>
             <div className="flex items-center justify-between px-2 mb-1.5">
               <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -2067,19 +2460,14 @@ export function ChatWorkspace({
 
             {filteredRooms.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
-                <p className="font-semibold text-slate-900 dark:text-white">No chats yet</p>
-                <p className="mt-1 leading-relaxed text-slate-500 dark:text-slate-400">
-                  Search someone by username or ID and send an add request. Chat opens once they
-                  accept.
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  {cleanSidebarSearch ? 'No matching chats' : 'No chats yet'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setAddFriendOpen(true)}
-                  className="mt-3 inline-flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
-                >
-                  <UserPlus className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
-                  <span>Find by Username</span>
-                </button>
+                <p className="mt-1 leading-relaxed text-slate-500 dark:text-slate-400">
+                  {cleanSidebarSearch
+                    ? 'Look in Find People above to add someone new by username.'
+                    : 'Search someone by username below and send an add request. Chat opens once they accept.'}
+                </p>
               </div>
             ) : (
               <ul className="space-y-1">
@@ -2094,13 +2482,14 @@ export function ChatWorkspace({
 
                   return (
                     <li key={room.id}>
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={IOS_TAP_ROW}
                         onClick={() => {
                           setActiveRoomId(room.id);
                           setSidebarOpen(false);
                         }}
-                        className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-all ${
+                        className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-colors ${
                           isActive
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-slate-800 dark:ring-1 dark:ring-slate-700'
                             : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
@@ -2176,7 +2565,7 @@ export function ChatWorkspace({
                             </span>
                           )}
                         </span>
-                      </button>
+                      </motion.button>
                     </li>
                   );
                 })}
@@ -2219,13 +2608,14 @@ export function ChatWorkspace({
                   const isPinned = Boolean(chatPrefsByRoomId[grp.id]?.pinned);
                   return (
                     <li key={grp.id}>
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={IOS_TAP_ROW}
                         onClick={() => {
                           setActiveRoomId(grp.id);
                           setSidebarOpen(false);
                         }}
-                        className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-all ${
+                        className={`flex w-full min-h-[54px] items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-colors ${
                           isActive
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-slate-800 dark:ring-1 dark:ring-slate-700'
                             : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
@@ -2259,7 +2649,7 @@ export function ChatWorkspace({
                             {userSettings.hideMessagePreview ? '•' : unread}
                           </span>
                         )}
-                      </button>
+                      </motion.button>
                     </li>
                   );
                 })}
@@ -2268,7 +2658,7 @@ export function ChatWorkspace({
           </div>
         )}
 
-        {outgoingRequests.length > 0 && (
+        {outgoingRequests.length > 0 && (sidebarFeedTab === 'all' || sidebarFeedTab === 'search') && (
           <div>
             <div className="flex items-center justify-between px-2 mb-1.5">
               <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -2284,14 +2674,18 @@ export function ChatWorkspace({
                   key={req.id}
                   className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50"
                 >
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setProfileUserId(req.user.id)}
+                    className="min-w-0 text-left hover:opacity-80"
+                  >
                     <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                       {req.user.displayName}
                     </p>
                     <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                       @{req.user.username} · Pending
                     </p>
-                  </div>
+                  </button>
                   <button
                     type="button"
                     disabled={busyRequestId === req.id}
@@ -2307,168 +2701,144 @@ export function ChatWorkspace({
         )}
       </nav>
 
-      <div className="border-t border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-        {/* Bottom Navigation Bar */}
-        <div className="grid grid-cols-4 border-b border-slate-100 bg-slate-50/80 px-2 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+      {/* Bottom Snapchat-style Search + Quick Actions + Navigation Bar */}
+      <div className="shrink-0 border-t border-slate-200/80 bg-white/95 backdrop-blur-md px-3 pt-2.5 pb-2.5 space-y-2 dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              ref={sidebarSearchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search friends or @username..."
+              aria-label="Search friends, groups, or find users to add"
+              className={`block w-full min-h-[34px] rounded-full border border-slate-200 bg-slate-50 py-1.5 ${
+                searchQuery ? 'pr-7' : 'pr-3'
+              } pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:focus:border-[#FFEC1F]`}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2 -translate-y-1/2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-slate-600 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-300"
+              >
+                <X className="h-2.5 w-2.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setSidebarFeedTab('all');
-              setSidebarOpen(false);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
-              sidebarFeedTab === 'all'
-                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
-                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
-            }`}
-            title="Home / All Chats"
+            onClick={() => setAddFriendOpen(true)}
+            title="Add Friend by Username"
+            aria-label="Add Friend"
+            className="ios-press flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl bg-slate-900 text-[#FFEC1F] hover:bg-slate-800 transition-colors dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-amber-300"
           >
-            <Home className="h-4 w-4" aria-hidden="true" />
-            <span>Home</span>
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
-            onClick={() => {
-              setSidebarFeedTab('friends');
-              setSidebarOpen(false);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
-              sidebarFeedTab === 'friends'
-                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
-                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
-            }`}
-            title="Friends / Direct Chats"
+            onClick={() => setSavedModalOpen(true)}
+            title="Saved Messages"
+            aria-label="Saved Messages"
+            className="ios-press relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
           >
-            <MessageCircle className="h-4 w-4" aria-hidden="true" />
-            <span>Chats</span>
+            <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+            {savedMessages.length > 0 && (
+              <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                {savedMessages.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
-            onClick={() => {
-              setSidebarFeedTab('groups');
-              setSidebarOpen(false);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
-              sidebarFeedTab === 'groups'
-                ? 'bg-slate-900 text-white shadow-xs dark:bg-[#FFEC1F] dark:text-slate-950'
-                : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
-            }`}
-            title="Groups"
+            onClick={() => setStreakModalOpen(true)}
+            title="Streak Leaderboard"
+            aria-label="Streak Leaderboard"
+            className="ios-press flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-orange-500 hover:bg-orange-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
-            <Compass className="h-4 w-4" aria-hidden="true" />
-            <span>Groups</span>
+            <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
-            onClick={() => setProfileUserId(currentUser.id)}
-            className="flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 transition-colors dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-            title="My Profile & Settings"
+            onClick={handleOpenChangelog}
+            title="What's New"
+            aria-label="What's New"
+            className="ios-press relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-blue-600 hover:bg-blue-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-[#FFEC1F] dark:hover:bg-slate-700"
           >
-            <User className="h-4 w-4" aria-hidden="true" />
-            <span>Profile</span>
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            {hasUnreadChangelog && (
+              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-rose-500" />
+            )}
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-2 p-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setProfileUserId(currentUser.id)}
-              aria-label="Open your profile"
-              title="My Profile"
-              className="rounded-xl focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:outline-none"
-            >
-              <Avatar
-                name={currentUser.displayName}
-                color={currentUser.avatarColor}
-                avatarUrl={currentUser.avatarUrl}
-                size="md"
-                showPresence
-                online={userSettings.showActivityStatus}
-              />
-            </button>
-            <div className="min-w-0">
-              <button
+        <div className="relative grid grid-cols-4 gap-1 rounded-2xl bg-slate-100/90 p-1 dark:bg-slate-800/90">
+          {(
+            [
+              { key: 'all', label: 'Chats', icon: MessageSquare, badge: totalUnreadOtherRooms },
+              { key: 'friends', label: 'Friends', icon: Camera, badge: 0 },
+              { key: 'search', label: 'Search', icon: Search, badge: incomingRequests.length },
+              { key: 'groups', label: 'Groups', icon: Users, badge: 0 },
+            ] as const
+          ).map((tab) => {
+            const active = sidebarFeedTab === tab.key;
+            const Icon = tab.icon;
+            return (
+              <motion.button
+                key={tab.key}
                 type="button"
-                onClick={() => setProfileUserId(currentUser.id)}
-                className="flex items-center gap-1 max-w-full text-left text-sm font-bold text-slate-900 hover:text-blue-600 dark:text-white dark:hover:text-[#FFEC1F]"
+                whileTap={IOS_TAP_BUTTON}
+                onClick={() => {
+                  setSidebarFeedTab(tab.key);
+                  if (tab.key === 'search') {
+                    window.setTimeout(() => sidebarSearchInputRef.current?.focus(), 40);
+                  }
+                }}
+                className={`relative z-10 flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition-colors ${
+                  active
+                    ? 'text-slate-950 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
               >
-                <span className="truncate">{currentUser.displayName}</span>
-                {isCurrentUserVerified && <VerifiedBadge size="sm" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyUsername()}
-                title="Copy your username"
-                className="flex items-center gap-1 truncate font-mono text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-              >
-                <span>@{currentUser.username}</span>
-                {copiedId ? (
-                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-3 w-3" aria-hidden="true" />
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-feed-tab"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute inset-0 -z-10 rounded-xl bg-white shadow-xs dark:bg-slate-700"
+                  />
                 )}
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            {userSettings.appLockEnabled && userSettings.appLockPinHash && onLockAppNow && (
-              <button
-                type="button"
-                onClick={onLockAppNow}
-                aria-label="Lock app now"
-                title="Lock ForUs with PIN"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-[#FFEC1F]"
-              >
-                <Lock className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSettingsModalOpen(true)}
-              aria-label="Open settings"
-              title="Settings, Privacy & Feedback"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-            >
-              <Settings className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowLogoutConfirm(true)}
-              aria-label="Sign out"
-              title="Sign out"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-            >
-              <LogOut className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-        <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-          <div>
-            <span>Developer: </span>
-            <span className="font-semibold text-slate-700 dark:text-slate-200">Himanshu</span>
-          </div>
-          <a
-            href="https://instagram.com/hmxerr"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold text-blue-600 hover:text-blue-700 transition-colors dark:text-[#FFEC1F] dark:hover:text-amber-300"
-          >
-            Instagram: @hmxerr
-          </a>
+                <span className="relative">
+                  <Icon
+                    className={`h-4 w-4 ${
+                      active && tab.key === 'friends'
+                        ? 'text-amber-500 dark:text-[#FFEC1F]'
+                        : active
+                          ? 'text-blue-600 dark:text-[#FFEC1F]'
+                          : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {tab.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-blue-600 px-1 font-mono text-[9px] font-bold text-white tabular-nums dark:bg-[#FFEC1F] dark:text-slate-950">
+                      {tab.badge > 99 ? '99+' : tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{tab.label}</span>
+              </motion.button>
+            );
+          })}
         </div>
       </div>
     </div>
   );
 
   const hasActiveConversation = Boolean(activeRoom || activeGroup);
-  const totalUnreadOtherRooms = useMemo(() => {
-    let sum = 0;
-    for (const [rid, cnt] of Object.entries(unreadByRoom)) {
-      if (rid !== activeRoomId) sum += cnt;
-    }
-    return sum;
-  }, [unreadByRoom, activeRoomId]);
 
   const activeDmStreak = activeRoom ? (streakByRoomId[activeRoom.id] ?? 0) : 0;
 
@@ -2509,6 +2879,13 @@ export function ChatWorkspace({
     <MotionConfig reducedMotion={userSettings.reducedMotion ? 'always' : 'user'}>
       <div className="flex h-dvh w-full overflow-hidden bg-[#f4f6f9] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside className="hidden w-[320px] xl:w-[344px] shrink-0 lg:block">{sidebarContent}</aside>
+      <input
+        ref={quickSnapInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
 
       <AnimatePresence>
         {sidebarOpen && (
@@ -2517,7 +2894,7 @@ export function ChatWorkspace({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={IOS_BACKDROP_TRANSITION}
               className="fixed inset-0 bg-slate-950/45 backdrop-blur-xs"
               onClick={() => setSidebarOpen(false)}
               aria-hidden="true"
@@ -2526,7 +2903,7 @@ export function ChatWorkspace({
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+              transition={IOS_SPRING_DRAWER}
               className="relative z-50 h-full w-[312px] max-w-[88vw] shadow-2xl"
             >
               {sidebarContent}
@@ -2676,11 +3053,11 @@ export function ChatWorkspace({
                 <AnimatePresence>
                   {headerMenuOpen && (
                     <motion.div
-                      initial={{ opacity: 0, scale: 0.94, y: -4 }}
+                      initial={{ opacity: 0, scale: 0.88, y: -6 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.95, y: -4 }}
-                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute right-0 top-11 z-30 w-60 origin-top-right rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                      exit={{ opacity: 0, scale: 0.9, y: -4 }}
+                      transition={IOS_SPRING_SNAPPY}
+                      className="absolute right-0 top-11 z-30 w-60 origin-top-right rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-xl p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900/95"
                     >
                       <div className="px-2 py-1.5">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
@@ -2876,6 +3253,7 @@ export function ChatWorkspace({
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: IOS_EASE }}
               className="overflow-hidden border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-800 dark:bg-slate-950"
             >
               <div className="flex items-center gap-2">
@@ -2957,6 +3335,40 @@ export function ChatWorkspace({
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
+          </div>
+        )}
+
+        {verificationNoticeEmail && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50/90 px-4 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Mail className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
+              <span className="truncate">
+                Optional verification link sent to <strong>{verificationNoticeEmail}</strong>. Verify anytime in Settings.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setVerificationNoticeEmail(null);
+                  setSettingsModalOpen(true);
+                }}
+                className="font-semibold underline hover:text-blue-700 dark:hover:text-[#FFEC1F]"
+              >
+                Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => setVerificationNoticeEmail(null)}
+                aria-label="Dismiss verification notice"
+                className="text-blue-600 hover:text-blue-900 dark:text-blue-300 dark:hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -3073,11 +3485,15 @@ export function ChatWorkspace({
           </div>
         ) : (
           <>
-            <div className={`relative flex-1 overflow-hidden transition-colors ${activeTheme.bgClass} shadow-inner`}>
-              <div
+            <div className={`relative flex-1 overflow-hidden transition-colors duration-300 ${activeTheme.bgClass} shadow-inner`}>
+              <motion.div
+                key={activeRoomId ?? 'empty'}
                 ref={messageScrollRef}
                 onScroll={handleScrollMessages}
-                className="h-full overflow-y-auto px-4 py-5 lg:px-6 chat-canvas-dots"
+                initial={{ opacity: 0, x: 10 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.22, ease: IOS_EASE }}
+                className="ios-scroll h-full overflow-y-auto px-4 py-5 lg:px-6 chat-canvas-dots"
               >
                 {loadingRoomId === activeRoomId && activeMessages.length === 0 ? (
                   <div className="space-y-4">
@@ -3140,9 +3556,13 @@ export function ChatWorkspace({
                           ref={(el) => {
                             messageRowRefs.current[msg.id] = el;
                           }}
-                          initial={{ opacity: 0, y: 8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                          initial={
+                            msg.pending || nowTick - msg.createdAt < 8000
+                              ? { opacity: 0, y: 12, scale: 0.96 }
+                              : false
+                          }
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          transition={IOS_SPRING_BUBBLE}
                         >
                           {showDateDivider && (
                             <div className="my-5 flex items-center gap-3">
@@ -3219,11 +3639,11 @@ export function ChatWorkspace({
                                   <AnimatePresence>
                                     {openReactionMsgId === msg.id && (
                                       <motion.div
-                                        initial={{ opacity: 0, scale: 0.9, y: -4 }}
+                                        initial={{ opacity: 0, scale: 0.86, y: -6 }}
                                         animate={{ opacity: 1, scale: 1, y: 0 }}
-                                        exit={{ opacity: 0, scale: 0.9, y: -4 }}
-                                        transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                                        className="absolute left-0 top-9 z-20 flex origin-top-left items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                                        exit={{ opacity: 0, scale: 0.88, y: -4 }}
+                                        transition={IOS_SPRING_SNAPPY}
+                                        className="absolute left-0 top-9 z-20 flex origin-top-left items-center gap-1 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-xl p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900/95"
                                       >
                                         {REACTION_EMOJIS.map((emoji) => (
                                           <motion.button
@@ -3610,11 +4030,11 @@ export function ChatWorkspace({
                                   <AnimatePresence>
                                     {openReactionMsgId === msg.id && (
                                       <motion.div
-                                        initial={{ opacity: 0, scale: 0.9, y: -4 }}
+                                        initial={{ opacity: 0, scale: 0.86, y: -6 }}
                                         animate={{ opacity: 1, scale: 1, y: 0 }}
-                                        exit={{ opacity: 0, scale: 0.9, y: -4 }}
-                                        transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                                        className="absolute right-0 top-9 z-20 flex origin-top-right items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                                        exit={{ opacity: 0, scale: 0.88, y: -4 }}
+                                        transition={IOS_SPRING_SNAPPY}
+                                        className="absolute right-0 top-9 z-20 flex origin-top-right items-center gap-1 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-xl p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900/95"
                                       >
                                         {REACTION_EMOJIS.map((emoji) => (
                                           <motion.button
@@ -3691,19 +4111,19 @@ export function ChatWorkspace({
                     })}
                   </div>
                 )}
-              </div>
+              </motion.div>
 
               <AnimatePresence>
                 {showJumpToBottom && (
                   <motion.button
                     type="button"
-                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                    initial={{ opacity: 0, y: 10, scale: 0.92 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                    whileTap={{ scale: 0.96 }}
-                    transition={{ duration: 0.16 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.92 }}
+                    whileTap={IOS_TAP_BUTTON}
+                    transition={IOS_SPRING_BUBBLE}
                     onClick={() => scrollToBottom('smooth')}
-                    className="absolute right-6 bottom-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="absolute right-6 bottom-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 backdrop-blur-md px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Jump to latest</span>
@@ -3766,10 +4186,10 @@ export function ChatWorkspace({
               <AnimatePresence>
                 {replyingTo && (
                   <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 4 }}
-                    transition={{ duration: 0.15 }}
+                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                    transition={IOS_SPRING_BUBBLE}
                     className="mb-2 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800/80"
                   >
                     <div className="min-w-0">
@@ -3804,10 +4224,10 @@ export function ChatWorkspace({
               <AnimatePresence>
                 {selectedImageDataUrl && (
                   <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 4 }}
-                    transition={{ duration: 0.15 }}
+                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                    transition={IOS_SPRING_BUBBLE}
                     className="mb-2 flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/80"
                   >
                     <img
@@ -3829,7 +4249,7 @@ export function ChatWorkspace({
                       type="button"
                       onClick={() => setPhotoEditorOpen(true)}
                       title="Draw & caption photo"
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
+                      className="ios-press inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                       <span className="hidden sm:inline">Edit</span>
@@ -3838,7 +4258,7 @@ export function ChatWorkspace({
                       type="button"
                       onClick={clearSelectedImage}
                       aria-label="Remove image"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
+                      className="ios-press flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
                     >
                       <X className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -3849,11 +4269,11 @@ export function ChatWorkspace({
               <AnimatePresence>
                 {stickerDrawerOpen && (
                   <motion.div
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 6 }}
-                    transition={{ duration: 0.15 }}
-                    className="mb-2"
+                    initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                    transition={IOS_SPRING_BUBBLE}
+                    className="mb-2 origin-bottom"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <StickerDrawer
@@ -3975,8 +4395,9 @@ export function ChatWorkspace({
                         {draft.length}/2000
                       </span>
                     )}
-                    <button
+                    <motion.button
                       type="submit"
+                      whileTap={IOS_TAP_BUTTON}
                       disabled={
                         !hasActiveConversation ||
                         uploadingMedia ||
@@ -3987,13 +4408,40 @@ export function ChatWorkspace({
                     >
                       <Send className="h-3.5 w-3.5 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
                       <span>{uploadingMedia ? 'Sending...' : 'Send'}</span>
-                    </button>
+                    </motion.button>
                   </div>
                 </form>
               )}
             </div>
           </>
         )}
+
+        {/* Developer Attribution Footer on Chat Side */}
+        <footer
+          className={`${
+            !hasActiveConversation ? 'flex' : 'hidden lg:flex'
+          } shrink-0 items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/85 px-4 py-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950/75 dark:text-slate-400`}
+        >
+          <div className="flex items-center gap-2">
+            <img
+              src="/icon.png"
+              alt="ForUs"
+              className="h-4 w-4 rounded-sm object-cover border border-slate-200 dark:border-slate-700"
+            />
+            <span>
+              ForUs · Developer:{' '}
+              <strong className="font-semibold text-slate-700 dark:text-slate-200">Himanshu</strong>
+            </span>
+          </div>
+          <a
+            href="https://instagram.com/hmxerr"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-blue-600 hover:text-blue-700 transition-colors dark:text-[#FFEC1F] dark:hover:text-amber-300"
+          >
+            Instagram: @hmxerr
+          </a>
+        </footer>
       </div>
 
       <AddFriendModal
@@ -4102,62 +4550,80 @@ export function ChatWorkspace({
         onOpenImage={(imageUrl) => setLightboxImageUrl(imageUrl)}
       />
 
-      {forwardingMessage && (
-        <ForwardModal
-          message={forwardingMessage}
-          rooms={rooms}
-          groups={groups}
-          onForwardToRoom={handleForwardToRoom}
-          onForwardToGroup={handleForwardToGroup}
-          onClose={() => setForwardingMessage(null)}
-        />
-      )}
+      <AnimatePresence>
+        {forwardingMessage && (
+          <ForwardModal
+            key="forward-modal"
+            message={forwardingMessage}
+            rooms={rooms}
+            groups={groups}
+            onForwardToRoom={handleForwardToRoom}
+            onForwardToGroup={handleForwardToGroup}
+            onClose={() => setForwardingMessage(null)}
+          />
+        )}
+      </AnimatePresence>
 
-      {pollModalOpen && activeGroup && (
-        <GroupPollModal
-          group={activeGroup}
-          myUid={currentUser.id}
-          onClose={() => setPollModalOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {pollModalOpen && activeGroup && (
+          <GroupPollModal
+            key="group-poll-modal"
+            group={activeGroup}
+            myUid={currentUser.id}
+            onClose={() => setPollModalOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {mediaVaultOpen && hasActiveConversation && (
-        <MediaVaultModal
-          chatTitle={activeConversationName}
-          messages={activeMessages}
-          onOpenImage={(url) => setLightboxImageUrl(url)}
-          onClose={() => setMediaVaultOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {mediaVaultOpen && hasActiveConversation && (
+          <MediaVaultModal
+            key="media-vault-modal"
+            chatTitle={activeConversationName}
+            messages={activeMessages}
+            onOpenImage={(url) => setLightboxImageUrl(url)}
+            onClose={() => setMediaVaultOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {photoEditorOpen && selectedImageDataUrl && (
-        <PhotoEditorModal
-          imageUrl={selectedImageDataUrl}
-          onSave={(editedUrl) => {
-            setSelectedImageDataUrl(editedUrl);
-            setPhotoEditorOpen(false);
-          }}
-          onClose={() => setPhotoEditorOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {photoEditorOpen && selectedImageDataUrl && (
+          <PhotoEditorModal
+            key="photo-editor-modal"
+            imageUrl={selectedImageDataUrl}
+            onSave={(editedUrl) => {
+              setSelectedImageDataUrl(editedUrl);
+              setPhotoEditorOpen(false);
+            }}
+            onClose={() => setPhotoEditorOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {streakModalOpen && (
-        <StreakLeaderboardModal
-          entries={streakLeaderboardEntries}
-          onSelectRoom={(rid) => {
-            setActiveRoomId(rid);
-            setSidebarOpen(false);
-          }}
-          onClose={() => setStreakModalOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {streakModalOpen && (
+          <StreakLeaderboardModal
+            key="streak-leaderboard-modal"
+            entries={streakLeaderboardEntries}
+            onSelectRoom={(rid) => {
+              setActiveRoomId(rid);
+              setSidebarOpen(false);
+            }}
+            onClose={() => setStreakModalOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {changelogModalOpen && (
-        <ChangelogModal
-          changelogs={changelogs}
-          onClose={() => setChangelogModalOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {changelogModalOpen && (
+          <ChangelogModal
+            key="changelog-modal"
+            changelogs={changelogs}
+            onClose={() => setChangelogModalOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {isCurrentUserDev && (
         <AdminModal
@@ -4182,7 +4648,7 @@ export function ChatWorkspace({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={IOS_BACKDROP_TRANSITION}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs px-4"
             onClick={() => setShowLogoutConfirm(false)}
             role="dialog"
@@ -4190,10 +4656,10 @@ export function ChatWorkspace({
             aria-labelledby="logout-confirm-title"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              initial={{ opacity: 0, scale: 0.94, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              transition={IOS_SPRING_SHEET}
               className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
@@ -4219,7 +4685,7 @@ export function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowLogoutConfirm(false)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="ios-press min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Cancel
                 </button>
@@ -4229,7 +4695,7 @@ export function ChatWorkspace({
                     setShowLogoutConfirm(false);
                     onSignOut();
                   }}
-                  className="min-h-[38px] rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 transition-colors"
+                  className="ios-press min-h-[38px] rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 transition-colors"
                 >
                   Yes, Log Out
                 </button>
@@ -4245,7 +4711,7 @@ export function ChatWorkspace({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={IOS_BACKDROP_TRANSITION}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs px-4"
             onClick={() => setConfirmAction(null)}
             role="dialog"
@@ -4253,10 +4719,10 @@ export function ChatWorkspace({
             aria-labelledby="confirm-friend-action-title"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              initial={{ opacity: 0, scale: 0.94, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              transition={IOS_SPRING_SHEET}
               className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
@@ -4279,7 +4745,7 @@ export function ChatWorkspace({
                   type="button"
                   disabled={processingFriendAction}
                   onClick={() => setConfirmAction(null)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="ios-press min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Cancel
                 </button>
@@ -4287,7 +4753,7 @@ export function ChatWorkspace({
                   type="button"
                   disabled={processingFriendAction}
                   onClick={() => void executeConfirmAction()}
-                  className={`min-h-[38px] rounded-xl px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
+                  className={`ios-press min-h-[38px] rounded-xl px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
                     confirmAction.type === 'block' || confirmAction.type === 'clear_chat'
                       ? 'bg-red-600 hover:bg-red-700'
                       : 'bg-blue-600 hover:bg-blue-700'
@@ -4313,7 +4779,7 @@ export function ChatWorkspace({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={IOS_BACKDROP_TRANSITION}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-[2px] p-4"
             onClick={() => setRevealedSnap(null)}
             role="dialog"
@@ -4321,10 +4787,10 @@ export function ChatWorkspace({
             aria-label="View-once snap"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 10 }}
+              initial={{ opacity: 0, scale: 0.92, y: 18 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 8 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={IOS_SPRING_SHEET}
               className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-5 text-white shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
@@ -4339,7 +4805,7 @@ export function ChatWorkspace({
                   type="button"
                   onClick={() => setRevealedSnap(null)}
                   aria-label="Close snap"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+                  className="ios-press flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -4371,7 +4837,7 @@ export function ChatWorkspace({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={IOS_BACKDROP_TRANSITION}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-[2px] p-4"
             onClick={() => setLightboxImageUrl(null)}
             role="dialog"
@@ -4379,10 +4845,10 @@ export function ChatWorkspace({
             aria-label="Image preview"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 10 }}
+              initial={{ opacity: 0, scale: 0.92, y: 18 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 8 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={IOS_SPRING_SHEET}
               className="relative max-h-[90dvh] max-w-4xl"
               onClick={(e) => e.stopPropagation()}
             >
@@ -4390,7 +4856,7 @@ export function ChatWorkspace({
                 <a
                   href={lightboxImageUrl}
                   download
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+                  className="ios-press inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Download</span>
@@ -4399,7 +4865,7 @@ export function ChatWorkspace({
                   type="button"
                   onClick={() => setLightboxImageUrl(null)}
                   aria-label="Close image preview"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
+                  className="ios-press flex h-9 w-9 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>

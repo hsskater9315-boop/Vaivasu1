@@ -37,6 +37,12 @@ import type {
   UserModerationRecord,
   UserProfileData,
 } from '../types/chat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from '../utils/iosMotion';
 import { Avatar, isUserVerified, VerifiedBadge } from './Avatar';
 
 interface ProfileModalProps {
@@ -404,18 +410,18 @@ export function ProfileModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-2 sm:p-4"
           onClick={onClose}
           role="dialog"
           aria-modal="true"
           aria-labelledby="profile-dialog-username"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            initial={{ opacity: 0, scale: 0.94, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+            exit={{ opacity: 0, scale: 0.95, y: 18 }}
+            transition={IOS_SPRING_SHEET}
             className="flex h-[88vh] max-h-[660px] w-full max-w-md flex-col rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -776,65 +782,100 @@ export function ProfileModal({
                     <button
                       type="button"
                       onClick={() => setActiveTab('photos')}
-                      className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
+                      className={`relative flex flex-1 min-h-[42px] items-center justify-center gap-1.5 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'photos'
-                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          ? 'text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Photos</span>
+                      {activeTab === 'photos' && (
+                        <motion.span
+                          layoutId="profile-tab-indicator"
+                          transition={IOS_SPRING_SNAPPY}
+                          className="absolute right-0 bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-[#FFEC1F]"
+                        />
+                      )}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveTab('followers')}
-                      className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
+                      className={`relative flex flex-1 min-h-[42px] items-center justify-center gap-1.5 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'followers'
-                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          ? 'text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <span>Followers ({profile.followersCount})</span>
+                      {activeTab === 'followers' && (
+                        <motion.span
+                          layoutId="profile-tab-indicator"
+                          transition={IOS_SPRING_SNAPPY}
+                          className="absolute right-0 bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-[#FFEC1F]"
+                        />
+                      )}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveTab('following')}
-                      className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
+                      className={`relative flex flex-1 min-h-[42px] items-center justify-center gap-1.5 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'following'
-                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          ? 'text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <span>Following ({profile.followingCount})</span>
+                      {activeTab === 'following' && (
+                        <motion.span
+                          layoutId="profile-tab-indicator"
+                          transition={IOS_SPRING_SNAPPY}
+                          className="absolute right-0 bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-[#FFEC1F]"
+                        />
+                      )}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveTab('friends')}
-                      className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
+                      className={`relative flex flex-1 min-h-[42px] items-center justify-center gap-1.5 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                         activeTab === 'friends'
-                          ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          ? 'text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       <Users className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Friends ({profile.friendsCount})</span>
+                      {activeTab === 'friends' && (
+                        <motion.span
+                          layoutId="profile-tab-indicator"
+                          transition={IOS_SPRING_SNAPPY}
+                          className="absolute right-0 bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-[#FFEC1F]"
+                        />
+                      )}
                     </button>
 
                     {profile.isSelf && (
                       <button
                         type="button"
                         onClick={() => setActiveTab('blocked')}
-                        className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
+                        className={`relative flex flex-1 min-h-[42px] items-center justify-center gap-1.5 text-xs font-semibold transition-colors px-3 whitespace-nowrap ${
                           activeTab === 'blocked'
-                            ? 'border-slate-900 dark:border-[#FFEC1F] text-slate-900 dark:text-white bg-white dark:bg-slate-900'
-                            : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                            ? 'text-slate-900 dark:text-white bg-white dark:bg-slate-900'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
                         <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Blocked ({blockedUsers.length})</span>
+                        {activeTab === 'blocked' && (
+                          <motion.span
+                            layoutId="profile-tab-indicator"
+                            transition={IOS_SPRING_SNAPPY}
+                            className="absolute right-0 bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-[#FFEC1F]"
+                          />
+                        )}
                       </button>
                     )}
                   </div>
@@ -844,10 +885,10 @@ export function ProfileModal({
                     <AnimatePresence mode="wait">
                       <motion.div
                         key={activeTab}
-                        initial={{ opacity: 0, y: 6 }}
+                        initial={{ opacity: 0, y: 8 }}
                         animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.2, ease: IOS_EASE }}
                       >
                         {/* 1. Photos Tab */}
                         {activeTab === 'photos' && (

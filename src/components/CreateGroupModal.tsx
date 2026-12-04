@@ -9,6 +9,7 @@ import {
   updateGroupMembers,
 } from '../services/firestoreChat';
 import type { GroupChat, PublicUser } from '../types/chat';
+import { IOS_BACKDROP_TRANSITION, IOS_SPRING_SHEET } from '../utils/iosMotion';
 import { Avatar } from './Avatar';
 
 interface CreateGroupModalProps {
@@ -130,17 +131,19 @@ export function CreateGroupModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
           onClick={() => !submitting && onClose()}
           role="dialog"
           aria-modal="true"
           aria-label={isEditing ? 'Group settings' : 'Create group chat'}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
+            initial={{ opacity: 0, scale: 0.95, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            exit={{ opacity: 0, scale: 0.96, y: 18 }}
+            transition={IOS_SPRING_SHEET}
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 mb-4">
@@ -211,7 +214,7 @@ export function CreateGroupModal({
                     Add at least 1 friend first before creating a group chat.
                   </p>
                 ) : (
-                  <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  <ul className="ios-scroll max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
                     {friends.map((f) => {
                       const isSelected = selectedIds.has(f.id);
                       if (!isCreator && !isSelected) return null;

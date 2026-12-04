@@ -1,5 +1,7 @@
+import { motion } from 'motion/react';
 import { Award, Flame, Trophy, X } from 'lucide-react';
 import type { PublicUser, Room } from '../types/chat';
+import { IOS_BACKDROP_TRANSITION, IOS_SPRING_SHEET } from '../utils/iosMotion';
 import { Avatar } from './Avatar';
 
 export interface StreakEntry {
@@ -29,8 +31,25 @@ export function StreakLeaderboardModal({
   const sorted = [...entries].sort((a, b) => b.streakDays - a.streakDays);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={IOS_BACKDROP_TRANSITION}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Snapstreaks leaderboard"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 24 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 18 }}
+        transition={IOS_SPRING_SHEET}
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88dvh] sm:max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Trophy className="h-4 w-4 text-amber-500" aria-hidden="true" />
@@ -47,13 +66,13 @@ export function StreakLeaderboardModal({
             type="button"
             onClick={onClose}
             aria-label="Close streaks leaderboard"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="ios-press rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-2 overflow-y-auto p-5">
+        <div className="ios-scroll flex-1 space-y-2 overflow-y-auto p-5">
           {sorted.length === 0 ? (
             <div className="py-10 text-center">
               <Flame className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />
@@ -72,7 +91,7 @@ export function StreakLeaderboardModal({
                     onSelectRoom(entry.room.id);
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800"
+                  className="ios-press flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <span
@@ -118,7 +137,7 @@ export function StreakLeaderboardModal({
             })
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

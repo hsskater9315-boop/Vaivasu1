@@ -40,6 +40,12 @@ import {
   subscribeChangelogs,
   updateFeedbackStatus,
 } from '../services/firestoreChat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from '../utils/iosMotion';
 
 interface AdminModalProps {
   open: boolean;
@@ -460,8 +466,6 @@ export function AdminModal({
     }
   }
 
-  if (!open) return null;
-
   const filteredUsers = usersList.filter(
     (u) =>
       u.displayName.toLowerCase().includes(searchUserQuery.toLowerCase()) ||
@@ -476,121 +480,166 @@ export function AdminModal({
 
   return (
     <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.16 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
-        onClick={onClose}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="admin-modal-title"
-      >
+      {open && (
         <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 8 }}
-          transition={{ type: 'spring', stiffness: 350, damping: 28 }}
-          className="flex h-[88vh] max-h-[720px] w-full max-w-2xl flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900"
-          onClick={(e) => e.stopPropagation()}
+          key="admin-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-modal-title"
         >
-          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-900 px-6 py-4 text-white dark:border-slate-800">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-                <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h2 id="admin-modal-title" className="text-base font-bold">
-                    ForUs Admin &amp; Developer Console
-                  </h2>
-                  <VerifiedBadge title="Verified Admin & Lead Developer" />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 26 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 20 }}
+            transition={IOS_SPRING_SHEET}
+            className="flex h-[90dvh] sm:h-[88vh] max-h-[720px] w-full max-w-2xl flex-col rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 bg-slate-900 px-6 py-4 text-white dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+                  <ShieldCheck className="h-6 w-6" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-slate-300">
-                  Logged in as <span className="font-semibold text-white">@{currentUser.username}</span> (Lead Developer)
-                </p>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h2 id="admin-modal-title" className="text-base font-bold">
+                      ForUs Admin &amp; Developer Console
+                    </h2>
+                    <VerifiedBadge title="Verified Admin & Lead Developer" />
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    Logged in as <span className="font-semibold text-white">@{currentUser.username}</span> (Lead Developer)
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="ios-press flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
-            >
-              <X className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </div>
 
-          <div className="flex border-b border-slate-200 bg-slate-50 px-4 sm:px-6 overflow-x-auto no-scrollbar dark:border-slate-800 dark:bg-slate-950/60">
-            <button
-              type="button"
-              onClick={() => setActiveTab('stats')}
-              className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'stats'
-                  ? 'border-blue-600 text-blue-600 dark:border-[#FFEC1F] dark:text-[#FFEC1F]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Database className="h-4 w-4" aria-hidden="true" />
-              <span>Overview</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('feedback')}
-              className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'feedback'
-                  ? 'border-blue-600 text-blue-600 dark:border-[#FFEC1F] dark:text-[#FFEC1F]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Inbox className="h-4 w-4" aria-hidden="true" />
-              <span>Feedback ({feedbacks.length})</span>
-              {openFeedbackCount > 0 && (
-                <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
-                  {openFeedbackCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'users'
-                  ? 'border-blue-600 text-blue-600 dark:border-[#FFEC1F] dark:text-[#FFEC1F]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Users className="h-4 w-4" aria-hidden="true" />
-              <span>Users ({usersList.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('changelogs')}
-              className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'changelogs'
-                  ? 'border-blue-600 text-blue-600 dark:border-[#FFEC1F] dark:text-[#FFEC1F]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              <span>Changelog ({changelogs.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('broadcast')}
-              className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'broadcast'
-                  ? 'border-blue-600 text-blue-600 dark:border-[#FFEC1F] dark:text-[#FFEC1F]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Megaphone className="h-4 w-4" aria-hidden="true" />
-              <span>Broadcast</span>
-            </button>
-          </div>
+            <div className="flex border-b border-slate-200 bg-slate-50 px-4 sm:px-6 overflow-x-auto no-scrollbar dark:border-slate-800 dark:bg-slate-950/60">
+              <button
+                type="button"
+                onClick={() => setActiveTab('stats')}
+                className={`relative flex items-center gap-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ios-press ${
+                  activeTab === 'stats'
+                    ? 'text-blue-600 dark:text-[#FFEC1F]'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Database className="h-4 w-4" aria-hidden="true" />
+                <span>Overview</span>
+                {activeTab === 'stats' && (
+                  <motion.span
+                    layoutId="admin-tab-underline"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute right-1.5 bottom-0 left-1.5 h-0.5 rounded-full bg-blue-600 dark:bg-[#FFEC1F]"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('feedback')}
+                className={`relative flex items-center gap-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ios-press ${
+                  activeTab === 'feedback'
+                    ? 'text-blue-600 dark:text-[#FFEC1F]'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Inbox className="h-4 w-4" aria-hidden="true" />
+                <span>Feedback ({feedbacks.length})</span>
+                {openFeedbackCount > 0 && (
+                  <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                    {openFeedbackCount}
+                  </span>
+                )}
+                {activeTab === 'feedback' && (
+                  <motion.span
+                    layoutId="admin-tab-underline"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute right-1.5 bottom-0 left-1.5 h-0.5 rounded-full bg-blue-600 dark:bg-[#FFEC1F]"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('users')}
+                className={`relative flex items-center gap-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ios-press ${
+                  activeTab === 'users'
+                    ? 'text-blue-600 dark:text-[#FFEC1F]'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Users className="h-4 w-4" aria-hidden="true" />
+                <span>Users ({usersList.length})</span>
+                {activeTab === 'users' && (
+                  <motion.span
+                    layoutId="admin-tab-underline"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute right-1.5 bottom-0 left-1.5 h-0.5 rounded-full bg-blue-600 dark:bg-[#FFEC1F]"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('changelogs')}
+                className={`relative flex items-center gap-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ios-press ${
+                  activeTab === 'changelogs'
+                    ? 'text-blue-600 dark:text-[#FFEC1F]'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <span>Changelog ({changelogs.length})</span>
+                {activeTab === 'changelogs' && (
+                  <motion.span
+                    layoutId="admin-tab-underline"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute right-1.5 bottom-0 left-1.5 h-0.5 rounded-full bg-blue-600 dark:bg-[#FFEC1F]"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('broadcast')}
+                className={`relative flex items-center gap-2 py-3 px-3 text-xs font-semibold transition-colors whitespace-nowrap ios-press ${
+                  activeTab === 'broadcast'
+                    ? 'text-blue-600 dark:text-[#FFEC1F]'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Megaphone className="h-4 w-4" aria-hidden="true" />
+                <span>Broadcast</span>
+                {activeTab === 'broadcast' && (
+                  <motion.span
+                    layoutId="admin-tab-underline"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute right-1.5 bottom-0 left-1.5 h-0.5 rounded-full bg-blue-600 dark:bg-[#FFEC1F]"
+                  />
+                )}
+              </button>
+            </div>
 
-          <div className="flex-1 overflow-y-auto p-6">
-            {activeTab === 'stats' && (
+            <div className="ios-scroll flex-1 overflow-y-auto p-6">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activeTab}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.16, ease: IOS_EASE }}
+                >
+              {activeTab === 'stats' && (
               <div className="space-y-6">
                 <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 dark:border-blue-900/50 dark:bg-blue-950/30">
                   <div className="flex items-center justify-between">
@@ -1107,9 +1156,12 @@ export function AdminModal({
                 </div>
               </form>
             )}
-          </div>
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </motion.div>
         </motion.div>
-      </motion.div>
+      )}
     </AnimatePresence>
   );
 }

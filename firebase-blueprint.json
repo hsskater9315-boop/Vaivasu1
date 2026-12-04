@@ -122,6 +122,10 @@
           "maxLength": 24,
           "pattern": "^[a-zA-Z0-9._\\-]+$"
         },
+        "email": {
+          "type": "string",
+          "maxLength": 320
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

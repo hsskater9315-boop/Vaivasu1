@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import { Forward, Search, Send, Users, X } from 'lucide-react';
 import type { ChatMessage, GroupChat, Room } from '../types/chat';
+import { IOS_BACKDROP_TRANSITION, IOS_SPRING_SHEET } from '../utils/iosMotion';
 import { formatReadableMessagePreview } from '../utils/messageFormat';
 import { Avatar } from './Avatar';
 
@@ -70,8 +72,25 @@ export function ForwardModal({
     (message.imageUrl ? 'Photo' : message.audioUrl ? 'Voice note' : 'Message');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={IOS_BACKDROP_TRANSITION}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Forward message"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 24 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 18 }}
+        transition={IOS_SPRING_SHEET}
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88dvh] sm:max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Forward className="h-4 w-4 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
@@ -83,7 +102,7 @@ export function ForwardModal({
             type="button"
             onClick={onClose}
             aria-label="Close forward modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="ios-press rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -115,7 +134,7 @@ export function ForwardModal({
           )}
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="ios-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {filteredRooms.length > 0 && (
             <div>
               <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -224,7 +243,7 @@ export function ForwardModal({
             </p>
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

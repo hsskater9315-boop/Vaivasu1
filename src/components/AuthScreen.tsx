@@ -4,11 +4,15 @@ import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Camera,
+  CheckCircle2,
   Eye,
   EyeOff,
   Flame,
+  KeyRound,
+  Mail,
   MessageSquare,
   Mic,
   Timer,
@@ -18,13 +22,21 @@ import { auth } from '../firebase';
 import {
   claimUsernameAndCreateProfile,
   formatFirebaseAuthError,
+  isValidEmailAddress,
   loginWithUsernamePassword,
   registerWithUsernamePassword,
+  sendUserPasswordReset,
   suggestUsername,
   SYNTHETIC_EMAIL_DOMAIN,
   validateUsernameInput,
 } from '../services/firestoreChat';
 import type { PublicUser } from '../types/chat';
+import {
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+  IOS_TAP_BUTTON,
+} from '../utils/iosMotion';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
@@ -37,28 +49,38 @@ type AuthMode = 'login' | 'signup';
 export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
+  const [optionalEmail, setOptionalEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isSyntheticPasswordSession = Boolean(
-    firebaseUser?.email?.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`),
+  // Forgot password state
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetSending, setResetSending] = useState(false);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  const isPasswordProvider = Boolean(
+    firebaseUser?.providerData?.some((p) => p.providerId === 'password') ||
+      firebaseUser?.email?.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`),
   );
-  const needsGoogleUsernameSetup = Boolean(firebaseUser && !isSyntheticPasswordSession);
+  const needsGoogleUsernameSetup = Boolean(firebaseUser && !isPasswordProvider);
 
   useEffect(() => {
-    if (firebaseUser && !isSyntheticPasswordSession) {
+    if (firebaseUser && !isPasswordProvider) {
       setUsername((prev) => prev || suggestUsername(firebaseUser.displayName, firebaseUser.email));
       setDisplayName((prev) => prev || (firebaseUser.displayName || '').slice(0, 32));
       setError(null);
     }
-  }, [firebaseUser, isSyntheticPasswordSession]);
+  }, [firebaseUser, isPasswordProvider]);
 
   function handleModeSwitch(nextMode: AuthMode) {
-    if (submitting) return;
+    if (submitting || resetSending) return;
     setMode(nextMode);
+    setForgotMode(false);
+    setResetSuccess(null);
     setError(null);
   }
 
@@ -66,11 +88,37 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
     e.preventDefault();
     setError(null);
 
-    const check = validateUsernameInput(username);
-    if (!check.valid) {
-      setError(check.error || 'Invalid username.');
+    const rawId = username.trim();
+    if (!rawId) {
+      setError(mode === 'login' ? 'Please enter your username or email.' : 'Please enter a username.');
       return;
     }
+
+    if (mode === 'login') {
+      if (rawId.includes('@')) {
+        if (!isValidEmailAddress(rawId)) {
+          setError('Please enter a valid email address.');
+          return;
+        }
+      } else {
+        const check = validateUsernameInput(rawId);
+        if (!check.valid) {
+          setError(check.error || 'Invalid username.');
+          return;
+        }
+      }
+    } else {
+      const check = validateUsernameInput(rawId);
+      if (!check.valid) {
+        setError(check.error || 'Invalid username.');
+        return;
+      }
+      if (optionalEmail.trim() && !isValidEmailAddress(optionalEmail.trim())) {
+        setError('Please enter a valid email address or leave Email blank.');
+        return;
+      }
+    }
+
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
@@ -80,24 +128,53 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
     try {
       if (mode === 'login') {
         const profile = await loginWithUsernamePassword({
-          username: check.clean,
+          identifier: rawId,
           password,
         });
         if (profile) {
           onProfileCreated(profile);
         }
       } else {
-        const profile = await registerWithUsernamePassword({
+        const check = validateUsernameInput(rawId);
+        const result = await registerWithUsernamePassword({
           username: check.clean,
           password,
           displayName,
+          email: optionalEmail.trim() || undefined,
         });
-        onProfileCreated(profile);
+        if (result.verificationSent) {
+          try {
+            sessionStorage.setItem('forus_verification_notice', result.emailUsed);
+          } catch {}
+        }
+        onProfileCreated(result.user);
       }
     } catch (err) {
       setError(formatFirebaseAuthError(err));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleForgotPasswordSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setResetSuccess(null);
+    if (!resetIdentifier.trim()) {
+      setError('Please enter your @username or linked email address.');
+      return;
+    }
+
+    setResetSending(true);
+    try {
+      const res = await sendUserPasswordReset(resetIdentifier);
+      setResetSuccess(
+        `Password reset link sent to ${res.maskedEmail}! Check your inbox (and spam folder) to set a new password.`,
+      );
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
+    } finally {
+      setResetSending(false);
     }
   }
 
@@ -150,15 +227,19 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
 
   const heading = needsGoogleUsernameSetup
     ? 'Claim your handle'
-    : mode === 'login'
-      ? 'Welcome back'
-      : 'Join ForUs';
+    : forgotMode
+      ? 'Reset password'
+      : mode === 'login'
+        ? 'Welcome back'
+        : 'Join ForUs';
 
   const subheading = needsGoogleUsernameSetup
     ? 'Pick a unique username ID so friends can find and follow you.'
-    : mode === 'login'
-      ? 'Sign in to continue your streaks, stories, and live chats.'
-      : 'Create your handle in seconds — snaps, stories & voice notes.';
+    : forgotMode
+      ? 'Enter your linked email or @username to receive a reset link.'
+      : mode === 'login'
+        ? 'Sign in with your @username or linked email.'
+        : 'Sign up with a username — add an email optionally for recovery.';
 
   return (
     <div className="min-h-dvh bg-[#f4f6f9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between px-4 py-6 sm:px-8 lg:px-12 transition-colors">
@@ -268,19 +349,19 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
           {/* Right Auth Card */}
           <section className="mx-auto w-full max-w-md lg:col-span-5 lg:max-w-none">
             <motion.div
-              initial={{ opacity: 0, y: 14, scale: 0.985 }}
+              initial={{ opacity: 0, y: 16, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              transition={IOS_SPRING_SHEET}
               className="w-full rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-[0_20px_50px_rgba(15,23,42,0.07)]"
             >
               <div>
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={heading}
-                    initial={{ opacity: 0, y: 4 }}
+                    initial={{ opacity: 0, y: 5 }}
                     animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.15 }}
+                    exit={{ opacity: 0, y: -5 }}
+                    transition={{ duration: 0.18, ease: IOS_EASE }}
                   >
                     <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                       {heading}
@@ -306,143 +387,293 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                 )}
               </AnimatePresence>
 
+              <AnimatePresence mode="wait">
               {!needsGoogleUsernameSetup ? (
-                <div className="mt-6">
-                  <div
-                    role="tablist"
-                    aria-label="Account mode"
-                    className="grid grid-cols-2 rounded-2xl bg-slate-100 dark:bg-slate-800 p-1"
+                forgotMode ? (
+                  <motion.div
+                    key="forgot-form"
+                    initial={{ opacity: 0, x: 14 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -14 }}
+                    transition={{ duration: 0.22, ease: IOS_EASE }}
+                    className="mt-6 space-y-4"
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === 'login'}
-                      onClick={() => handleModeSwitch('login')}
-                      className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all ${
-                        mode === 'login'
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      Log In
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === 'signup'}
-                      onClick={() => handleModeSwitch('signup')}
-                      className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all ${
-                        mode === 'signup'
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      Sign Up
-                    </button>
-                  </div>
-
-                  <form onSubmit={handlePasswordAuth} className="mt-5 space-y-3.5" noValidate>
-                    {mode === 'signup' && (
-                      <div>
-                        <label
-                          htmlFor="auth-display-name"
-                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                        >
-                          Display Name <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
-                        </label>
-                        <input
-                          id="auth-display-name"
-                          type="text"
-                          maxLength={32}
-                          autoComplete="name"
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="Your name"
-                          className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-                        />
-                      </div>
+                    {resetSuccess && (
+                      <motion.div
+                        role="status"
+                        initial={{ opacity: 0, scale: 0.97 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={IOS_SPRING_SNAPPY}
+                        className="flex items-start gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/50 px-3.5 py-3 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200"
+                      >
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        <span>{resetSuccess}</span>
+                      </motion.div>
                     )}
 
-                    <div>
-                      <label
-                        htmlFor="auth-username"
-                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        Username ID
-                      </label>
-                      <input
-                        id="auth-username"
-                        type="text"
-                        maxLength={24}
-                        required
-                        autoComplete="username"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder="e.g. vasu_01"
-                        className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 font-mono text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="auth-password"
-                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        Password
-                      </label>
-                      <div className="relative mt-1.5">
-                        <input
-                          id="auth-password"
-                          type={showPassword ? 'text' : 'password'}
-                          maxLength={128}
-                          required
-                          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Minimum 6 characters"
-                          className="block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 pl-3.5 pr-11 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" noValidate>
+                      <div>
+                        <label
+                          htmlFor="auth-reset-identifier"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                         >
-                          {showPassword ? (
-                            <EyeOff className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-4 w-4" aria-hidden="true" />
-                          )}
-                        </button>
+                          Username or Linked Email
+                        </label>
+                        <div className="relative mt-1.5">
+                          <KeyRound
+                            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="auth-reset-identifier"
+                            type="text"
+                            maxLength={320}
+                            required
+                            value={resetIdentifier}
+                            onChange={(e) => setResetIdentifier(e.target.value)}
+                            placeholder="@username or name@email.com"
+                            className="block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 pl-10 pr-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                          />
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          Works if you provided an email at signup or added one in Settings.
+                        </p>
                       </div>
+
+                      <motion.button
+                        type="submit"
+                        disabled={resetSending}
+                        whileTap={IOS_TAP_BUTTON}
+                        className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Mail className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
+                        <span>{resetSending ? 'Sending link...' : 'Send Reset Link'}</span>
+                      </motion.button>
+                    </form>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotMode(false);
+                        setResetSuccess(null);
+                        setError(null);
+                      }}
+                      className="ios-press flex w-full items-center justify-center gap-1.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Back to Log In</span>
+                    </button>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="main-auth-form"
+                    initial={{ opacity: 0, x: -14 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 14 }}
+                    transition={{ duration: 0.22, ease: IOS_EASE }}
+                    className="mt-6"
+                  >
+                    <div
+                      role="tablist"
+                      aria-label="Account mode"
+                      className="relative grid grid-cols-2 rounded-2xl bg-slate-100 dark:bg-slate-800 p-1"
+                    >
+                      {(['login', 'signup'] as const).map((tab) => {
+                        const active = mode === tab;
+                        return (
+                          <button
+                            key={tab}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => handleModeSwitch(tab)}
+                            className={`relative z-10 min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
+                              active
+                                ? 'text-slate-900 dark:text-white'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="auth-mode-pill"
+                                transition={IOS_SPRING_SNAPPY}
+                                className="absolute inset-0 -z-10 rounded-xl bg-white dark:bg-slate-900 shadow-xs"
+                              />
+                            )}
+                            {tab === 'login' ? 'Log In' : 'Sign Up'}
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    <motion.button
-                      type="submit"
-                      disabled={submitting}
-                      whileTap={{ scale: 0.985 }}
-                      className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      <span>
-                        {submitting
-                          ? mode === 'login'
-                            ? 'Logging in...'
-                            : 'Creating account...'
-                          : mode === 'login'
-                            ? 'Log In'
-                            : 'Create Account'}
-                      </span>
-                      <ArrowRight className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
-                    </motion.button>
-                  </form>
+                    <form onSubmit={handlePasswordAuth} className="mt-5 space-y-3.5" noValidate>
+                      <AnimatePresence initial={false}>
+                        {mode === 'signup' && (
+                          <motion.div
+                            key="signup-display-name"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.22, ease: IOS_EASE }}
+                            className="overflow-hidden"
+                          >
+                            <label
+                              htmlFor="auth-display-name"
+                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                            >
+                              Display Name <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
+                            </label>
+                            <input
+                              id="auth-display-name"
+                              type="text"
+                              maxLength={32}
+                              autoComplete="name"
+                              value={displayName}
+                              onChange={(e) => setDisplayName(e.target.value)}
+                              placeholder="Your name"
+                              className="mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                            />
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
 
-                  <div className="my-5 flex items-center gap-3">
-                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      or
-                    </span>
-                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                  </div>
+                      <div>
+                        <label
+                          htmlFor="auth-username"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          {mode === 'login' ? 'Username or Email' : 'Username ID'}
+                        </label>
+                        <input
+                          id="auth-username"
+                          type="text"
+                          maxLength={mode === 'login' ? 320 : 24}
+                          required
+                          autoComplete="username"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder={mode === 'login' ? '@username or you@email.com' : 'e.g. vasu_01'}
+                          className={`mt-1.5 block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none ${
+                            mode === 'signup' ? 'font-mono' : ''
+                          }`}
+                        />
+                      </div>
+
+                      <AnimatePresence initial={false}>
+                        {mode === 'signup' && (
+                          <motion.div
+                            key="signup-optional-email"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.22, ease: IOS_EASE }}
+                            className="overflow-hidden"
+                          >
+                            <label
+                              htmlFor="auth-optional-email"
+                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                            >
+                              Email <span className="font-normal text-slate-400 dark:text-slate-500">(optional — for password reset &amp; news)</span>
+                            </label>
+                            <div className="relative mt-1.5">
+                              <Mail
+                                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+                                aria-hidden="true"
+                              />
+                              <input
+                                id="auth-optional-email"
+                                type="email"
+                                maxLength={320}
+                                autoComplete="email"
+                                value={optionalEmail}
+                                onChange={(e) => setOptionalEmail(e.target.value)}
+                                placeholder="you@example.com (optional)"
+                                className="block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 pl-10 pr-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                              />
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              Verification is optional. You can also add or verify an email later in Settings.
+                            </p>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="auth-password"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            Password
+                          </label>
+                          {mode === 'login' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetIdentifier(username.trim());
+                                setForgotMode(true);
+                                setResetSuccess(null);
+                                setError(null);
+                              }}
+                              className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-[#FFEC1F] dark:hover:text-amber-300"
+                            >
+                              Forgot password?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative mt-1.5">
+                          <input
+                            id="auth-password"
+                            type={showPassword ? 'text' : 'password'}
+                            maxLength={128}
+                            required
+                            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Minimum 6 characters"
+                            className="block w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 pl-3.5 pr-11 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:border-slate-900 dark:focus:border-[#FFEC1F] focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          >
+                            {showPassword ? (
+                              <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <motion.button
+                        type="submit"
+                        disabled={submitting}
+                        whileTap={{ scale: 0.985 }}
+                        className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <span>
+                          {submitting
+                            ? mode === 'login'
+                              ? 'Logging in...'
+                              : 'Creating account...'
+                            : mode === 'login'
+                              ? 'Log In'
+                              : 'Create Account'}
+                        </span>
+                        <ArrowRight className="h-4 w-4 text-[#FFEC1F] dark:text-slate-950" aria-hidden="true" />
+                      </motion.button>
+                    </form>
+
+                    <div className="my-5 flex items-center gap-3">
+                      <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        or
+                      </span>
+                      <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                    </div>
 
                   <motion.button
                     type="button"
@@ -471,9 +702,19 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                     </svg>
                     <span>Continue with Google</span>
                   </motion.button>
-                </div>
+                  </motion.div>
+                )
               ) : (
-                <form onSubmit={handleClaimUsername} className="mt-6 space-y-4" noValidate>
+                <motion.form
+                  key="google-claim-form"
+                  initial={{ opacity: 0, x: 14 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -14 }}
+                  transition={{ duration: 0.22, ease: IOS_EASE }}
+                  onSubmit={handleClaimUsername}
+                  className="mt-6 space-y-4"
+                  noValidate
+                >
                   <div>
                     <label
                       htmlFor="setup-display-name"
@@ -515,7 +756,7 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                   <motion.button
                     type="submit"
                     disabled={submitting}
-                    whileTap={{ scale: 0.985 }}
+                    whileTap={IOS_TAP_BUTTON}
                     className="mt-2 flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-[#FFEC1F] px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 transition-colors hover:bg-slate-800 dark:hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <span>{submitting ? 'Saving...' : 'Start Messaging'}</span>
@@ -525,12 +766,13 @@ export function AuthScreen({ firebaseUser, onProfileCreated }: AuthScreenProps) 
                   <button
                     type="button"
                     onClick={() => void signOut(auth)}
-                    className="block w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white"
+                    className="ios-press block w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white"
                   >
                     Use another account
                   </button>
-                </form>
+                </motion.form>
               )}
+              </AnimatePresence>
             </motion.div>
           </section>
         </div>

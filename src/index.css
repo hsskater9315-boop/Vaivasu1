@@ -87,6 +87,24 @@
   display: none;
 }
 
+.ios-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scroll-behavior: smooth;
+}
+
+.ios-press {
+  transition:
+    transform 180ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 180ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+
+.ios-press:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
 .chat-canvas-dots {
   background-image: radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
   background-size: 20px 20px;

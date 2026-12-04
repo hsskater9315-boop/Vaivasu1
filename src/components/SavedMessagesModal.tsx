@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, Bookmark, Trash2, X } from 'lucide-react';
 import { removeSavedMessage } from '../services/firestoreChat';
 import type { SavedMessageItem } from '../types/chat';
+import { IOS_BACKDROP_TRANSITION, IOS_SPRING_SHEET } from '../utils/iosMotion';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 interface SavedMessagesModalProps {
@@ -28,17 +29,19 @@ export function SavedMessagesModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+          transition={IOS_BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
           onClick={onClose}
           role="dialog"
           aria-modal="true"
           aria-label="Saved messages"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
+            initial={{ opacity: 0, scale: 0.95, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            className="flex max-h-[82dvh] w-full max-w-lg flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900"
+            exit={{ opacity: 0, scale: 0.96, y: 18 }}
+            transition={IOS_SPRING_SHEET}
+            className="flex max-h-[85dvh] sm:max-h-[82dvh] w-full max-w-lg flex-col rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
@@ -59,13 +62,13 @@ export function SavedMessagesModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close saved messages"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="ios-press flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="ios-scroll flex-1 overflow-y-auto p-4 space-y-3">
               {items.length === 0 ? (
                 <div className="py-12 text-center">
                   <Bookmark className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />

@@ -34,6 +34,13 @@ import type {
   StoryReactionItem,
   StoryViewItem,
 } from '../types/chat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+  IOS_TAP_BUTTON,
+} from '../utils/iosMotion';
 import { Avatar } from './Avatar';
 import { PhotoEditorModal } from './PhotoEditorModal';
 
@@ -484,16 +491,18 @@ export function StoriesAndNotesStrip({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+            transition={IOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-sm p-2 sm:p-4"
             onClick={() => !saving && setComposerOpen(false)}
             role="dialog"
             aria-modal="true"
             aria-label="Share 24-hour note or story"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              initial={{ opacity: 0, scale: 0.94, y: 24 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              exit={{ opacity: 0, scale: 0.95, y: 18 }}
+              transition={IOS_SPRING_SHEET}
               className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
@@ -506,25 +515,32 @@ export function StoriesAndNotesStrip({
                   disabled={saving}
                   onClick={() => setComposerOpen(false)}
                   aria-label="Close modal"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  className="ios-press flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 mb-4 dark:bg-slate-800">
+              <div className="relative grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1 mb-4 dark:bg-slate-800">
                 <button
                   type="button"
                   onClick={() => {
                     setComposerTab('note');
                     setError(null);
                   }}
-                  className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-all ${
+                  className={`relative z-10 flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors ${
                     composerTab === 'note'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      ? 'text-slate-900 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                   }`}
                 >
+                  {composerTab === 'note' && (
+                    <motion.span
+                      layoutId="story-composer-tab"
+                      transition={IOS_SPRING_SNAPPY}
+                      className="absolute inset-0 -z-10 rounded-xl bg-white shadow-xs dark:bg-slate-700"
+                    />
+                  )}
                   <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Status Note</span>
                 </button>
@@ -534,12 +550,19 @@ export function StoriesAndNotesStrip({
                     setComposerTab('story');
                     setError(null);
                   }}
-                  className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-all ${
+                  className={`relative z-10 flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors ${
                     composerTab === 'story'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      ? 'text-slate-900 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                   }`}
                 >
+                  {composerTab === 'story' && (
+                    <motion.span
+                      layoutId="story-composer-tab"
+                      transition={IOS_SPRING_SNAPPY}
+                      className="absolute inset-0 -z-10 rounded-xl bg-white shadow-xs dark:bg-slate-700"
+                    />
+                  )}
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Photo Story</span>
                 </button>
@@ -707,16 +730,18 @@ export function StoriesAndNotesStrip({
       </AnimatePresence>
 
       {/* Photo Editor for Story */}
-      {photoEditorOpen && storyImageUrl && (
-        <PhotoEditorModal
-          imageUrl={storyImageUrl}
-          onSave={(edited) => {
-            setStoryImageUrl(edited);
-            setPhotoEditorOpen(false);
-          }}
-          onClose={() => setPhotoEditorOpen(false)}
-        />
-      )}
+      <AnimatePresence>
+        {photoEditorOpen && storyImageUrl && (
+          <PhotoEditorModal
+            imageUrl={storyImageUrl}
+            onSave={(edited) => {
+              setStoryImageUrl(edited);
+              setPhotoEditorOpen(false);
+            }}
+            onClose={() => setPhotoEditorOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Friend Status Note Preview Modal */}
       <AnimatePresence>
@@ -725,16 +750,18 @@ export function StoriesAndNotesStrip({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+            transition={IOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4"
             onClick={() => setNotePreviewUser(null)}
             role="dialog"
             aria-modal="true"
             aria-label="Friend status note"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
+              initial={{ opacity: 0, scale: 0.92, y: 14 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 10 }}
+              transition={IOS_SPRING_SHEET}
               className="w-full max-w-xs rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
@@ -761,7 +788,7 @@ export function StoriesAndNotesStrip({
                 <button
                   type="button"
                   onClick={() => setNotePreviewUser(null)}
-                  className="min-h-[38px] rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="ios-press min-h-[38px] rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Close
                 </button>
@@ -773,7 +800,7 @@ export function StoriesAndNotesStrip({
                       setNotePreviewUser(null);
                       onOpenFriendChat(uid);
                     }}
-                    className="min-h-[38px] rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
+                    className="ios-press min-h-[38px] rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#FFEC1F] dark:text-slate-950"
                   >
                     Reply in Chat
                   </button>
@@ -791,13 +818,18 @@ export function StoriesAndNotesStrip({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-3 sm:p-6"
+            transition={IOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/92 backdrop-blur-md p-3 sm:p-6"
             onClick={() => setViewerStories(null)}
             role="dialog"
             aria-modal="true"
             aria-label="Story viewer"
           >
-            <div
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 14 }}
+              transition={IOS_SPRING_SHEET}
               className="relative flex h-full max-h-[780px] w-full max-w-md flex-col justify-between overflow-hidden rounded-3xl border border-slate-800 bg-slate-900 text-white shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
@@ -860,25 +892,34 @@ export function StoriesAndNotesStrip({
               </div>
 
               <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black">
-                <img
-                  src={activeStory.imageUrl}
-                  alt={activeStory.caption || `Story by ${viewerAuthor.displayName}`}
-                  referrerPolicy="no-referrer"
-                  className="max-h-full max-w-full object-contain"
-                />
+                <AnimatePresence mode="wait">
+                  <motion.img
+                    key={activeStory.id}
+                    src={activeStory.imageUrl}
+                    alt={activeStory.caption || `Story by ${viewerAuthor.displayName}`}
+                    referrerPolicy="no-referrer"
+                    initial={{ opacity: 0, scale: 0.98 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    transition={{ duration: 0.18, ease: IOS_EASE }}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </AnimatePresence>
                 {viewerIndex > 0 && (
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={IOS_TAP_BUTTON}
                     onClick={() => setViewerIndex((i) => Math.max(0, i - 1))}
                     aria-label="Previous story"
                     className="absolute left-2.5 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/80"
                   >
                     <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-                  </button>
+                  </motion.button>
                 )}
                 {viewerIndex < viewerStories.length - 1 && (
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={IOS_TAP_BUTTON}
                     onClick={() =>
                       setViewerIndex((i) => Math.min(viewerStories.length - 1, i + 1))
                     }
@@ -886,7 +927,7 @@ export function StoriesAndNotesStrip({
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/80"
                   >
                     <ChevronRight className="h-5 w-5" aria-hidden="true" />
-                  </button>
+                  </motion.button>
                 )}
               </div>
 
@@ -902,7 +943,7 @@ export function StoriesAndNotesStrip({
                     <button
                       type="button"
                       onClick={() => setShowViewersList((v) => !v)}
-                      className="mx-auto flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+                      className="ios-press mx-auto flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
                     >
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
@@ -911,34 +952,42 @@ export function StoriesAndNotesStrip({
                       </span>
                     </button>
 
-                    {showViewersList && (
-                      <div className="mt-2.5 max-h-40 overflow-y-auto rounded-2xl border border-white/15 bg-slate-900/95 p-3 space-y-1.5">
-                        {ownViews.filter((v) => v.viewerId !== currentUser.id).length === 0 ? (
-                          <p className="text-center text-xs text-slate-400">No friend views yet</p>
-                        ) : (
-                          ownViews
-                            .filter((v) => v.viewerId !== currentUser.id)
-                            .map((v) => {
-                              const u = userById.get(v.viewerId);
-                              const reaction = reactionByUserId.get(v.viewerId);
-                              return (
-                                <div
-                                  key={v.viewerId}
-                                  className="flex items-center justify-between gap-2 text-xs"
-                                >
-                                  <span className="truncate font-medium text-slate-100">
-                                    {u?.displayName || 'Friend'}
-                                    {reaction ? ` · ${reaction}` : ''}
-                                  </span>
-                                  <span className="text-[11px] text-slate-400">
-                                    {formatTimeAgo(v.viewedAt)}
-                                  </span>
-                                </div>
-                              );
-                            })
-                        )}
-                      </div>
-                    )}
+                    <AnimatePresence>
+                      {showViewersList && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: 6 }}
+                          transition={IOS_SPRING_SNAPPY}
+                          className="mt-2.5 max-h-40 overflow-y-auto rounded-2xl border border-white/15 bg-slate-900/95 p-3 space-y-1.5"
+                        >
+                          {ownViews.filter((v) => v.viewerId !== currentUser.id).length === 0 ? (
+                            <p className="text-center text-xs text-slate-400">No friend views yet</p>
+                          ) : (
+                            ownViews
+                              .filter((v) => v.viewerId !== currentUser.id)
+                              .map((v) => {
+                                const u = userById.get(v.viewerId);
+                                const reaction = reactionByUserId.get(v.viewerId);
+                                return (
+                                  <div
+                                    key={v.viewerId}
+                                    className="flex items-center justify-between gap-2 text-xs"
+                                  >
+                                    <span className="truncate font-medium text-slate-100">
+                                      {u?.displayName || 'Friend'}
+                                      {reaction ? ` · ${reaction}` : ''}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400">
+                                      {formatTimeAgo(v.viewedAt)}
+                                    </span>
+                                  </div>
+                                );
+                              })
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -946,9 +995,12 @@ export function StoriesAndNotesStrip({
                       {STORY_REACTION_EMOJIS.map((emoji) => {
                         const selected = myStoryReaction?.emoji === emoji;
                         return (
-                          <button
+                          <motion.button
                             key={emoji}
                             type="button"
+                            whileTap={{ scale: 0.82 }}
+                            whileHover={{ scale: 1.15 }}
+                            transition={IOS_SPRING_SNAPPY}
                             onClick={() =>
                               void toggleStoryReaction({
                                 storyId: activeStory.id,
@@ -957,14 +1009,14 @@ export function StoriesAndNotesStrip({
                                 emoji,
                               })
                             }
-                            className={`flex h-8 w-8 items-center justify-center rounded-full text-base transition-transform hover:scale-110 ${
+                            className={`flex h-8 w-8 items-center justify-center rounded-full text-base transition-colors ${
                               selected
                                 ? 'bg-[#FFEC1F] ring-2 ring-white'
                                 : 'bg-white/10 hover:bg-white/20'
                             }`}
                           >
                             {emoji}
-                          </button>
+                          </motion.button>
                         );
                       })}
                     </div>
@@ -978,9 +1030,10 @@ export function StoriesAndNotesStrip({
                         placeholder={`Reply to ${viewerAuthor.displayName.split(' ')[0]}'s story...`}
                         className="flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder:text-slate-300 focus:border-[#FFEC1F] focus:outline-none"
                       />
-                      <button
+                      <motion.button
                         type="submit"
                         disabled={sendingReply || !replyDraft.trim()}
+                        whileTap={IOS_TAP_BUTTON}
                         aria-label="Send story reply"
                         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFEC1F] text-slate-950 hover:bg-[#f5e100] disabled:opacity-50"
                       >
@@ -989,7 +1042,7 @@ export function StoriesAndNotesStrip({
                         ) : (
                           <Send className="h-4 w-4" aria-hidden="true" />
                         )}
-                      </button>
+                      </motion.button>
                     </form>
                     {replyNotice && (
                       <p className="text-center text-[11px] font-medium text-[#FFEC1F]">
@@ -999,7 +1052,7 @@ export function StoriesAndNotesStrip({
                   </div>
                 )}
               </div>
-            </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import { X } from 'lucide-react';
+import { IOS_SPRING_BUBBLE, IOS_SPRING_SNAPPY } from '../utils/iosMotion';
 import { BUILT_IN_STICKERS, getStickerById } from '../utils/messageFormat';
 import type { StickerPackItem } from '../utils/messageFormat';
 
@@ -39,29 +41,39 @@ export function StickerDrawer({ onSelectSticker, onClose }: StickerDrawerProps) 
   const visible = BUILT_IN_STICKERS.filter((s) => s.category === activeCategory);
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+    <div className="rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-xl p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900/95">
       <div className="mb-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setActiveCategory(cat)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                activeCategory === cat
-                  ? 'bg-slate-900 text-[#FFEC1F] dark:bg-[#FFEC1F] dark:text-slate-950'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+        <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800">
+          {CATEGORIES.map((cat) => {
+            const active = activeCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setActiveCategory(cat)}
+                className={`relative z-10 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ios-press ${
+                  active
+                    ? 'text-[#FFEC1F] dark:text-slate-950'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="sticker-cat-pill"
+                    transition={IOS_SPRING_SNAPPY}
+                    className="absolute inset-0 -z-10 rounded-lg bg-slate-900 dark:bg-[#FFEC1F]"
+                  />
+                )}
+                {cat}
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close sticker drawer"
-          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          className="ios-press rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -69,18 +81,21 @@ export function StickerDrawer({ onSelectSticker, onClose }: StickerDrawerProps) 
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {visible.map((sticker) => (
-          <button
+          <motion.button
             key={sticker.id}
             type="button"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.91 }}
+            transition={IOS_SPRING_BUBBLE}
             onClick={() => onSelectSticker(sticker)}
-            className="group flex flex-col items-center justify-center rounded-xl border border-black/10 px-2 py-2.5 transition-transform hover:scale-[1.03] active:scale-95"
+            className="group flex flex-col items-center justify-center rounded-xl border border-black/10 px-2 py-2.5"
             style={{ backgroundColor: sticker.bg, color: sticker.accent }}
           >
             <span className="text-3xl leading-none">{sticker.emoji}</span>
             <span className="mt-1 font-display text-[11px] font-extrabold tracking-wide uppercase">
               {sticker.caption}
             </span>
-          </button>
+          </motion.button>
         ))}
       </div>
     </div>

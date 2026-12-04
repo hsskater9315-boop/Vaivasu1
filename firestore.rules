@@ -21,10 +21,7 @@ service cloud.firestore {
     function isUsernamePasswordAuth() {
       return isSignedIn()
         && 'firebase' in request.auth.token
-        && request.auth.token.firebase.sign_in_provider == 'password'
-        && 'email' in request.auth.token
-        && request.auth.token.email is string
-        && request.auth.token.email.matches('^[a-z0-9._\\-]+@users\\.forvasu\\.app$');
+        && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
     function isVerifiedUser() {
@@ -40,16 +37,16 @@ service cloud.firestore {
 
     function isDeveloperAccount() {
       return isSignedIn()
-        && 'email' in request.auth.token
-        && request.auth.token.email is string
         && (
-          request.auth.token.email.lower() == 'hsskater9315@gmail.com'
-          || request.auth.token.email.lower() == 'hmxerr@users.forvasu.app'
-          || request.auth.token.email.lower() == 'himanshu@users.forvasu.app'
-          || request.auth.token.email.lower() == 'hsskater9315@users.forvasu.app'
-          || request.auth.token.email.lower() == 'hsskater@users.forvasu.app'
-          || request.auth.token.email.lower().matches('^.*(himanshu|hmxerr|hsskater).*@users\\.forvasu\\.app$')
-          || request.auth.token.email.lower().matches('^.*(himanshu|hmxerr|hsskater).*@gmail\\.com$')
+          (
+            'email' in request.auth.token
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == 'hmxerr@users.forvasu.app'
+          )
+          || (
+            exists(/databases/$(database)/documents/usernames/hmxerr)
+            && get(/databases/$(database)/documents/usernames/hmxerr).data.uid == request.auth.uid
+          )
         );
     }
 
@@ -175,6 +172,7 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && isValidUsername(data.username)
         && data.username.lower() == usernameLower
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 320))
         && data.createdAt is timestamp;
     }
 
@@ -588,7 +586,15 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['uid', 'username', 'email', 'createdAt'])
         && incoming().createdAt == request.time
         && isValidUserPrivate(incoming(), userId);
-      allow update: if false;
+      allow update: if isOwner(userId)
+        && isValidUid(userId)
+        && incoming().keys().hasAll(['uid', 'username', 'email', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'username', 'email', 'createdAt'])
+        && incoming().uid == existing().uid
+        && incoming().username == existing().username
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email'])
+        && isValidUserPrivate(incoming(), userId);
       allow delete: if false;
 
       match /blocks/{blockedUserId} {
@@ -717,19 +723,24 @@ service cloud.firestore {
     }
 
     match /usernames/{usernameLower} {
-      allow get: if isVerifiedUser() && isValidUsernameLower(usernameLower);
+      allow get: if isValidUsernameLower(usernameLower);
       allow create: if isVerifiedUser()
         && isValidUsernameLower(usernameLower)
-        && (
-          request.auth.token.email_verified == true
-          || request.auth.token.email == usernameLower + '@users.forvasu.app'
-        )
         && !exists(/databases/$(database)/documents/usernames/$(usernameLower))
         && incoming().keys().hasAll(['uid', 'username', 'createdAt'])
-        && incoming().keys().hasOnly(['uid', 'username', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'username', 'email', 'createdAt'])
         && incoming().createdAt == request.time
         && isValidUsernameClaim(incoming(), usernameLower);
-      allow update: if false;
+      allow update: if isVerifiedUser()
+        && isValidUsernameLower(usernameLower)
+        && existing().uid == request.auth.uid
+        && incoming().keys().hasAll(['uid', 'username', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'username', 'email', 'createdAt'])
+        && incoming().uid == existing().uid
+        && incoming().username == existing().username
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email'])
+        && isValidUsernameClaim(incoming(), usernameLower);
       allow delete: if false;
     }
 

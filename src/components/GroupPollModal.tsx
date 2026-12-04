@@ -1,8 +1,14 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { motion } from 'motion/react';
 import { BarChart3, Check, Plus, Trash2, X } from 'lucide-react';
 import type { GroupChat, GroupPoll } from '../types/chat';
 import { createGroupPoll } from '../services/firestoreChat';
+import {
+  IOS_BACKDROP_TRANSITION,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from '../utils/iosMotion';
 
 interface GroupPollModalProps {
   group: GroupChat;
@@ -67,11 +73,13 @@ export function GroupPollCard({
                     : 'border-slate-200 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:hover:bg-slate-800'
               }`}
             >
-              <div
-                className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-200 ${
+              <motion.div
+                initial={false}
+                animate={{ width: `${pct}%` }}
+                transition={IOS_SPRING_SNAPPY}
+                className={`pointer-events-none absolute inset-y-0 left-0 ${
                   isOwn ? 'bg-[#FFEC1F]/25' : 'bg-blue-500/15 dark:bg-[#FFEC1F]/20'
                 }`}
-                style={{ width: `${pct}%` }}
               />
               <div className="relative flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 truncate">
@@ -129,8 +137,25 @@ export function GroupPollModal({ group, myUid, onClose }: GroupPollModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={IOS_BACKDROP_TRANSITION}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create group poll"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 24 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 18 }}
+        transition={IOS_SPRING_SHEET}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-blue-600 dark:text-[#FFEC1F]" aria-hidden="true" />
@@ -142,7 +167,7 @@ export function GroupPollModal({ group, myUid, onClose }: GroupPollModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close poll creator"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="ios-press rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -219,13 +244,13 @@ export function GroupPollModal({ group, myUid, onClose }: GroupPollModalProps) {
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
+              className="ios-press rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-[#FFEC1F] hover:bg-slate-800 disabled:opacity-50 dark:bg-[#FFEC1F] dark:text-slate-950 dark:hover:bg-[#f5e100]"
             >
               {submitting ? 'Posting...' : 'Post Poll'}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

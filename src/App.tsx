@@ -2,12 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { MessageSquare, WifiOff } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { AppLockOverlay } from './components/AppLockOverlay';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { auth } from './firebase';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  IOS_EASE,
+  IOS_SPRING_SHEET,
+  IOS_SPRING_SNAPPY,
+} from './utils/iosMotion';
 import {
   DEFAULT_USER_SETTINGS,
   fetchPublicUser,
@@ -49,6 +54,10 @@ export default function App() {
   useEffect(() => {
     const isDark = userSettings.themeMode === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#020617' : '#ffffff');
+    }
   }, [userSettings.themeMode]);
 
   useEffect(() => {
@@ -142,22 +151,22 @@ export default function App() {
     userSettings.appLockEnabled && userSettings.appLockPinHash ? userSettings.appLockPinHash : null;
 
   return (
-    <>
+    <MotionConfig reducedMotion={userSettings.reducedMotion ? 'always' : 'user'}>
       <AnimatePresence mode="wait">
         {checkingSession && !profile ? (
           <motion.div
             key="loading"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
+            exit={{ opacity: 0, scale: 0.98 }}
+            transition={{ duration: 0.22, ease: IOS_EASE }}
             className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center px-4"
           >
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
+              initial={{ scale: 0.86, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-              className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white"
+              transition={IOS_SPRING_SHEET}
+              className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm"
             >
               <MessageSquare className="h-6 w-6" aria-hidden="true" />
             </motion.div>
@@ -168,10 +177,10 @@ export default function App() {
         ) : !profile ? (
           <motion.div
             key="auth"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            initial={{ opacity: 0, scale: 0.985, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.985, y: -8 }}
+            transition={{ duration: 0.28, ease: IOS_EASE }}
           >
             <AuthScreen
               firebaseUser={firebaseUser}
@@ -198,10 +207,10 @@ export default function App() {
         ) : (
           <motion.div
             key="workspace"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            initial={{ opacity: 0, scale: 0.988 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.99 }}
+            transition={{ duration: 0.26, ease: IOS_EASE }}
             className="h-full"
           >
             <ChatWorkspace
@@ -225,11 +234,11 @@ export default function App() {
       <AnimatePresence>
         {!isOnline && (
           <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 16 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-sm dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
+            initial={{ opacity: 0, y: 20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            transition={IOS_SPRING_SNAPPY}
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/95 backdrop-blur-md px-3.5 py-2 text-xs font-medium text-amber-900 shadow-md dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
             role="status"
           >
             <WifiOff className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
@@ -237,6 +246,6 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-    </>
+    </MotionConfig>
   );
 }
